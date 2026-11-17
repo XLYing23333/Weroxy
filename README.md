@@ -38,14 +38,22 @@ Web management uses HTTP. For encrypted traffic through a forward, use an encryp
 
 Use an amd64 Linux host with Docker Engine, the Docker Compose plugin, Python 3.10 or later, systemd, and `ss`. For automatic firewall setup, use active UFW on a Debian-family host.
 
-From the directory containing the server archive and `SHA256SUMS`, verify the exact archive before extracting it and opening the management menu.
+For a fresh deployment, paste this block to download and verify the server package, then open the management menu.
 
 ```sh
-package=weroxy-server_0.5.1_linux_amd64.release.tar.gz
-awk -v file="$package" '$2 == file' SHA256SUMS | sha256sum -c - &&
-  sudo install -d -m 700 /opt/weroxy &&
-  sudo tar -xzf "$package" -C /opt/weroxy &&
+(
+  set -e
+  release=https://github.com/XLYing23333/Weroxy/releases/download/v0.5.1
+  package=weroxy-server_0.5.1_linux_amd64.release.tar.gz
+  download_dir=$(mktemp -d)
+  trap 'rm -rf -- "$download_dir"' EXIT
+  cd "$download_dir"
+  wget "$release/$package" "$release/SHA256SUMS"
+  awk -v file="$package" '$2 == file' SHA256SUMS | sha256sum -c -
+  sudo install -d -m 700 /opt/weroxy
+  sudo tar -xzf "$package" -C /opt/weroxy
   sudo /opt/weroxy/manage
+)
 ```
 
 Select **Install** and create the administrator account using the one-time URL. In **Config** at `http://<server-host>:9415/`, add a Weroxy device and copy its key. Add a forward with public port `29000`, target host `127.0.0.1`, and target port `22` to reach SSH on the client machine.
@@ -61,13 +69,22 @@ Allow the required ports in the host and cloud firewalls.
 
 ### 2. Connect the client
 
-On Debian or Ubuntu, run the following from the directory containing the matching `.deb` and `SHA256SUMS`.
+On Debian or Ubuntu (amd64 or arm64), paste this block to download, verify, and install the matching package.
 
 ```sh
-package="weroxy-client_0.5.1_$(dpkg --print-architecture).deb"
-awk -v file="$package" '$2 == file' SHA256SUMS | sha256sum -c - &&
-  sudo apt install "./$package" &&
+(
+  set -e
+  release=https://github.com/XLYing23333/Weroxy/releases/download/v0.5.1
+  package="weroxy-client_0.5.1_$(dpkg --print-architecture).deb"
+  download_dir=$(mktemp -d)
+  trap 'rm -rf -- "$download_dir"' EXIT
+  cd "$download_dir"
+  wget "$release/$package" "$release/SHA256SUMS"
+  awk -v file="$package" '$2 == file' SHA256SUMS | sha256sum -c -
+  chmod a+rX . "$package"
+  sudo apt install "./$package"
   weroxy-client
+)
 ```
 
 For RPM and Arch packages, see the [client installation guide](WeroxyClient/deploy/INSTALL.md).

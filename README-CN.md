@@ -38,14 +38,22 @@ Web 管理使用 HTTP。需要加密转发的业务流量时，使用 SSH 等自
 
 准备 amd64 Linux 主机，以及 Docker Engine、Docker Compose 插件、Python 3.10 或更高版本、systemd 和 `ss`。如需自动配置防火墙，在 Debian 系主机上启用 UFW。
 
-在服务端压缩包与 `SHA256SUMS` 所在目录，校验指定压缩包，校验通过后解压并打开管理菜单。
+首次部署时，复制运行以下命令，下载并校验服务端包，解压后打开管理菜单。
 
 ```sh
-package=weroxy-server_0.5.1_linux_amd64.release.tar.gz
-awk -v file="$package" '$2 == file' SHA256SUMS | sha256sum -c - &&
-  sudo install -d -m 700 /opt/weroxy &&
-  sudo tar -xzf "$package" -C /opt/weroxy &&
+(
+  set -e
+  release=https://github.com/XLYing23333/Weroxy/releases/download/v0.5.1
+  package=weroxy-server_0.5.1_linux_amd64.release.tar.gz
+  download_dir=$(mktemp -d)
+  trap 'rm -rf -- "$download_dir"' EXIT
+  cd "$download_dir"
+  wget "$release/$package" "$release/SHA256SUMS"
+  awk -v file="$package" '$2 == file' SHA256SUMS | sha256sum -c -
+  sudo install -d -m 700 /opt/weroxy
+  sudo tar -xzf "$package" -C /opt/weroxy
   sudo /opt/weroxy/manage
+)
 ```
 
 选择 **Install**，用安装程序显示的一次性地址创建管理员。打开 `http://<server-host>:9415/`，在 **配置** 中添加 Weroxy 设备并复制密钥。为设备添加转发，公网端口填 `29000`，内网主机和端口填 `127.0.0.1`、`22`，即可转发到客户端本机的 SSH 服务。
@@ -61,13 +69,22 @@ awk -v file="$package" '$2 == file' SHA256SUMS | sha256sum -c - &&
 
 ### 2. 连接客户端
 
-在 Debian 或 Ubuntu 上，进入对应架构的 `.deb` 文件与 `SHA256SUMS` 所在目录，执行以下命令。
+在 Debian 或 Ubuntu（amd64 或 arm64）上，复制运行以下命令，自动下载、校验并安装对应架构的包。
 
 ```sh
-package="weroxy-client_0.5.1_$(dpkg --print-architecture).deb"
-awk -v file="$package" '$2 == file' SHA256SUMS | sha256sum -c - &&
-  sudo apt install "./$package" &&
+(
+  set -e
+  release=https://github.com/XLYing23333/Weroxy/releases/download/v0.5.1
+  package="weroxy-client_0.5.1_$(dpkg --print-architecture).deb"
+  download_dir=$(mktemp -d)
+  trap 'rm -rf -- "$download_dir"' EXIT
+  cd "$download_dir"
+  wget "$release/$package" "$release/SHA256SUMS"
+  awk -v file="$package" '$2 == file' SHA256SUMS | sha256sum -c -
+  chmod a+rX . "$package"
+  sudo apt install "./$package"
   weroxy-client
+)
 ```
 
 RPM 和 Arch 安装步骤见[客户端安装指南](WeroxyClient/deploy/INSTALL.md)。
