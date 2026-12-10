@@ -41,7 +41,6 @@ const banTable = ref<SelectionTable | null>(null);
 const pickedVisitors = ref<{ ip: string; active: boolean }[]>([]);
 const pickedBans = ref<Device["rules"][number][]>([]);
 const banRowKey = (row: Device["rules"][number]) => `${row.scope}:${row.listen || ""}:${row.cidr}`;
-const savedKeys = new Map<string, string>();
 const sortProp = ref("protocol");
 const sortOrder = ref<"ascending" | "descending" | null>("ascending");
 const ask = ref<{ title: string; detail: string; run: () => Promise<void> } | null>(null);
@@ -76,6 +75,9 @@ const connectionError = ref("");
 
 
 const selected = computed(() => devices.value.find((item) => item.name === route.params.name));
+const selectedDeviceID = computed(() => deviceIdentity(selected.value));
+const savedClientKey = computed(() => selected.value?.revoked ? "" : selected.value?.client_key || "");
+const copyableClientKey = computed(() => form.clientKey === savedClientKey.value ? savedClientKey.value : "");
 const shown = computed(() =>
   devices.value.filter((item) => {
     const name = filters.q.trim().toLowerCase();
@@ -529,9 +531,9 @@ async function createDevice() {
   } finally { actionBusy.value = false; }
 }
 
-function copySelectedKey() {
+function copySelectedKey(key: string) {
   const field = document.querySelector<HTMLInputElement>(".port-top .el-input__inner");
-  if (!field || field.value !== form.clientKey) return false;
+  if (!field || field.value !== key || copyableClientKey.value !== key) return false;
   field.focus();
   field.select();
   // execCommand must run in the click handler before an awaited permission check.
@@ -539,23 +541,24 @@ function copySelectedKey() {
 }
 
 async function copyKey() {
-  if (!form.clientKey) return;
+  const key = copyableClientKey.value;
+  if (!key) return;
   if (!window.isSecureContext || !navigator.clipboard?.writeText) {
-    if (copySelectedKey()) notify({ title: t("noticeCopied"), tone: "success" });
+    if (copySelectedKey(key)) notify({ title: t("noticeCopied"), tone: "success" });
     else notify({ title: t("copyFailed"), message: t("copyFailedHint"), tone: "warning" });
     return;
   }
   try {
-    await navigator.clipboard.writeText(form.clientKey);
+    await navigator.clipboard.writeText(key);
     notify({ title: t("noticeCopied"), tone: "success" });
   } catch {
-    if (copySelectedKey()) notify({ title: t("noticeCopied"), tone: "success" });
+    if (copySelectedKey(key)) notify({ title: t("noticeCopied"), tone: "success" });
     else notify({ title: t("copyFailed"), message: t("copyFailedHint"), tone: "warning" });
   }
 }
 
-function keyID(protocol: string, name: string) {
-  return protocol + "\n" + name;
+function deviceIdentity(device: Device | undefined) {
+  return device ? `${device.protocol}:${device.id}` : "";
 }
 
 function requestSaveKey() {
@@ -570,8 +573,7 @@ function revokeCredential() {
   const device = selected.value;
   confirm(t("revokeDevice"), t("revokeCredentialImpact"), async () => {
     const saved = await write<{status?: string}>("/api/v1/devices/revoke", {name: device.name, protocol: device.protocol});
-    savedKeys.delete(keyID(device.protocol, device.name));
-    if (selected.value?.name === device.name && selected.value?.protocol === device.protocol) form.clientKey = "";
+    if (selectedDeviceID.value === deviceIdentity(device)) form.clientKey = "";
     mark(saved.status || "saved", t("revokeDevice"), device.name);
     await load(); refreshViews();
   });
@@ -583,23 +585,14 @@ async function saveKey(device: Device, key: string) {
     return;
   }
   try {
-    const saved = await write<{ duplicate?: boolean; token?: string; client_key?: string; status?: string; deployment_required?: boolean }>("/api/v1/devices/key", {
+    const saved = await write<{ status?: string; deployment_required?: boolean }>("/api/v1/devices/key", {
       name: device.name,
       protocol: device.protocol,
       client_key: key,
     });
-    const isCurrent = () => selected.value?.name === device.name && selected.value?.protocol === device.protocol;
-    if (saved.duplicate) {
-      savedKeys.delete(keyID(device.protocol, device.name));
-      if (isCurrent()) form.clientKey = "";
-      await load();
-      if (isCurrent()) form.clientKey = selected.value?.client_key || "";
-    } else {
-      const savedKey = saved.token || saved.client_key || key;
-      savedKeys.set(keyID(device.protocol, device.name), savedKey);
-      if (isCurrent()) form.clientKey = savedKey;
-    }
     mark(saved.status || "saved", t("noticeKeySaved"), "", saved.deployment_required);
+    await load();
+    if (selectedDeviceID.value === deviceIdentity(device)) form.clientKey = savedClientKey.value;
   } catch (err) {
     fail(err, t("noticeActionFailed"));
   }
@@ -678,7 +671,6 @@ watch(() => selected.value?.name, (name, previous) => {
   ask.value = null;
   policyOpen.value = false;
   policyForward.value = null;
-  form.clientKey = savedKeys.get(keyID(selected.value.protocol, name)) || selected.value.client_key || "";
   startCreate();
   connectionRequest?.abort();
   connectionRows.value = [];
@@ -686,8 +678,8 @@ watch(() => selected.value?.name, (name, previous) => {
   if (detailTab.value === "connections") queueMicrotask(wakeConnections);
 });
 
-watch(() => selected.value?.client_key, (key) => {
-  if (key && !form.clientKey) form.clientKey = key;
+watch([selectedDeviceID, savedClientKey], ([id, key], [previousID, previousKey]) => {
+  if (!adding.value && (id !== previousID || form.clientKey === previousKey)) form.clientKey = key;
 });
 
 async function commitForward(body: ReturnType<typeof forwardBody>) {
@@ -1001,7 +993,7 @@ async function saveEdit() {
               <el-input v-model="form.clientKey" :disabled="actionBusy" :aria-label="t('clientKey')" />
               <div class="form-actions credential-actions">
                 <el-button type="primary" :loading="actionBusy" :disabled="actionBusy" @click="requestSaveKey">{{ t("save") }}</el-button>
-                <el-button @click="copyKey">{{ t("copy") }}</el-button>
+                <el-button :disabled="!copyableClientKey" @click="copyKey">{{ t("copy") }}</el-button>
                 <el-button v-if="selected.protocol === 'weroxy'" type="danger" :disabled="actionBusy || selected.revoked" @click="revokeCredential">{{ t("revokeDevice") }}</el-button>
                 <el-button @click="generateKey">{{ t("random") }}</el-button>
               </div>

@@ -183,6 +183,7 @@ export type Preview = {
 };
 
 export type Device = {
+  id: number;
   data_physical_count?: number;
   data_allocation_count?: number;
   effective?: Limits;
