@@ -4,7 +4,6 @@ import (
 	"context"
 	"net"
 	"net/http"
-	"weroxy/server/internal/metrics"
 	"weroxy/server/internal/storage/sqlite"
 )
 
@@ -99,22 +98,12 @@ func (a *api) deleteVisitors(w http.ResponseWriter, r *http.Request) {
 	a.hub.mu.Lock()
 	count := a.hub.count
 	a.hub.mu.Unlock()
-	deleted, active := count.DeleteVisitors(b.Protocol, id, ips)
-	// Persist the hiding checkpoint first, so an older queued snapshot cannot unhide it.
-	selected := map[string]bool{}
-	for _, ip := range deleted {
-		selected[ip] = true
-	}
-	hidden := []metrics.VisitorTotal{}
-	for _, v := range count.VisitorTotals(b.Protocol, id) {
-		if selected[v.IP] {
-			hidden = append(hidden, v)
-		}
-	}
+	deleted, active, hidden := count.DeleteVisitors(b.Protocol, id, ips)
 	if err := a.db.SaveVisitorTotals(r.Context(), hidden); err != nil {
 		writeStore(w, err)
 		return
 	}
+	count.AckVisitorTotals(hidden)
 	if len(hidden) != len(deleted) {
 		writeError(w, http.StatusServiceUnavailable, "telemetry_capacity")
 		return

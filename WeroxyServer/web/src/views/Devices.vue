@@ -51,6 +51,8 @@ const form = reactive({
   clientKey: "",
   port: "29010",
   target: "127.0.0.1:8080",
+  sourceMode: "all" as "all" | "allowlist",
+  sourceText: "",
   mode: "shared",
   min: 1,
   preferred: 1,
@@ -227,7 +229,7 @@ function portOf(listen: string) {
 }
 
 function forwardKey() {
-  return [form.port, form.target, form.mode, form.min, form.preferred, form.max].join("|");
+  return JSON.stringify(forwardBody());
 }
 
 function toneOf(code: string): NoticeTone {
@@ -272,6 +274,8 @@ function applyPreset(port: number) {
 function startCreate() {
   editingListen.value = "";
   form.port = smallestFree();
+  form.sourceMode = "all";
+  form.sourceText = "";
   form.target = "127.0.0.1:8080";
   applyForwardDefaults();
   preview.value = null;
@@ -361,6 +365,8 @@ function editForward(row: Forward) {
   editingListen.value = row.listen;
   form.port = portOf(row.listen);
   form.target = row.target;
+  form.sourceMode = row.source_addresses.length ? "allowlist" : "all";
+  form.sourceText = row.source_addresses.join("\n");
   form.mode = row.mode === "exclusive" ? "exclusive" : "shared";
   form.min = row.min || 1;
   form.preferred = row.preferred || 1;
@@ -623,29 +629,32 @@ async function runPreview() {
   } finally { previewBusy.value = false; }
 }
 
-function forwardBody() {
+function forwardBody(draft = form, previous = "") {
   return {
     device: selected.value?.name,
     protocol: selected.value?.protocol,
-    listen: bindHost.value + ":" + form.port,
-    previous_listen: editingListen.value || "",
-    target: form.target,
-    mode: selected.value?.protocol === "weroxy" ? form.mode : "",
-    min: form.min,
-    preferred: form.preferred,
-    max: form.max,
+    listen: bindHost.value + ":" + draft.port,
+    previous_listen: previous,
+    target: draft.target,
+    mode: selected.value?.protocol === "weroxy" ? draft.mode : "",
+    min: draft.min,
+    preferred: draft.preferred,
+    max: draft.max,
+    source_mode: draft.sourceMode,
+    source_addresses: draft.sourceMode === "allowlist" ? draft.sourceText.split("\n").map(line => line.trim()).filter(Boolean) : [],
     manual_data_ports: [],
   };
 }
 
 async function saveForward() {
-  if (actionBusy.value || previewBusy.value) return;
+  if (actionBusy.value || previewBusy.value || editOpen.value || (form.sourceMode === "allowlist" && !form.sourceText.trim())) return;
   if (!portValid.value) {
     notify({ title: t("noticeForwardRejected"), message: portHint.value, tone: "error" });
     return;
   }
   if (!freshPreview.value) await runPreview();
-  if (!freshPreview.value || !preview.value?.ok) {
+  if (!freshPreview.value) return;
+  if (!preview.value?.ok) {
     const code = preview.value?.error || "invalid";
     notify({ title: t("noticeForwardRejected"), message: t(reasonText(code)), tone: "error" });
     return;
@@ -864,7 +873,27 @@ const editValid=computed(()=>{const p=Number(editDraft.port);return /^\d+$/.test
 const editHint=computed(()=>editValid.value?t('portPoolHint',{first:poolFirst.value,last:poolLast.value,count:freePortCount.value}):t('portInvalidHint',{first:poolFirst.value,last:poolLast.value}));
 function editPreset(port:number){const i=editDraft.target.lastIndexOf(':');editDraft.target=editDraft.target.slice(0,i+1)+port;}
 function cancelEdit(){editingListen.value='';preview.value=null;createDraft=null;}
-async function saveEdit(){if(!editValid.value||actionBusy.value||previewBusy.value||!selected.value)return;const d=selected.value;const body={device:d.name,protocol:d.protocol,listen:bindHost.value+':'+editDraft.port,previous_listen:editingListen.value,target:editDraft.target,mode:d.protocol==='weroxy'?editDraft.mode:'',min:editDraft.min,preferred:editDraft.preferred,max:editDraft.max,manual_data_ports:[]};previewBusy.value=true;try{const v=await api<Preview>('/api/v1/forwards/preview',{method:'POST',body:JSON.stringify(body)});if(!v.ok)throw new ApiError(v.error||'invalid');confirm(t('save'),t('forwardPublishImpact'),async()=>{await write('/api/v1/forwards',body);editOpen.value=false;await load();refreshViews();notify({title:t('noticeForwardUpdated'),tone:'success'});});}catch(e){fail(e,t('noticeForwardRejected'));}finally{previewBusy.value=false;}}
+async function saveEdit() {
+  if (!editValid.value || actionBusy.value || previewBusy.value || !selected.value ||
+      (editDraft.sourceMode === "allowlist" && !editDraft.sourceText.trim())) return;
+  const body = forwardBody(editDraft, editingListen.value);
+  previewBusy.value = true;
+  try {
+    const result = await api<Preview>("/api/v1/forwards/preview", { method: "POST", body: JSON.stringify(body) });
+    if (!result.ok) throw new ApiError(result.error || "invalid");
+    confirm(t("save"), t("forwardPublishImpact"), async () => {
+      await write("/api/v1/forwards", body);
+      editOpen.value = false;
+      await load();
+      refreshViews();
+      notify({title: t("noticeForwardUpdated"), tone: "success"});
+    });
+  } catch (err) {
+    fail(err, t("noticeForwardRejected"));
+  } finally {
+    previewBusy.value = false;
+  }
+}
 
 </script>
 
@@ -1005,7 +1034,7 @@ async function saveEdit(){if(!editValid.value||actionBusy.value||previewBusy.val
           </el-drawer>
           <ForwardForm
             v-model:port="form.port"
-            v-model:target="form.target"
+            v-model:target="form.target" v-model:source-mode="form.sourceMode" v-model:source-text="form.sourceText"
             :title="t('addForward')"
             :editing="false"
             :busy="actionBusy || previewBusy || editOpen"
@@ -1041,7 +1070,10 @@ async function saveEdit(){if(!editValid.value||actionBusy.value||previewBusy.val
             <template #default="{ row }">{{ portOf(row.listen) }}</template>
           </el-table-column>
           <el-table-column prop="target" :label="t('lanAddress')" min-width="220" show-overflow-tooltip>
-            <template #default="{row}">{{ row.target }}<small v-if="[22,2222,3389].includes(Number(row.target.split(':').pop()))" class="reason">{{ t('sensitiveTargetHint') }}</small></template>
+            <template #default="{row}">{{ row.target }}<small v-if="Number(row.target.split(':').pop()) === 3389" class="reason">{{ t('sensitiveTargetHint') }}</small></template>
+          </el-table-column>
+          <el-table-column :label="t('sourceAccess')" min-width="135">
+            <template #default="{ row }">{{ row.source_addresses.length ? t('sourceCount', { count: row.source_addresses.length }) : t('allSources') }}</template>
           </el-table-column>
           <el-table-column :label="t('traffic')" min-width="110"><template #default="{ row }"><div class="forward-traffic"><span>↑ {{ formatBytes(row.up_bytes ?? 0) }}</span><span>↓ {{ formatBytes(row.down_bytes ?? 0) }}</span></div></template></el-table-column>
           <el-table-column v-if="selected.protocol === 'weroxy'" :label="t('dataPorts')" min-width="130">
@@ -1188,7 +1220,7 @@ async function saveEdit(){if(!editValid.value||actionBusy.value||previewBusy.val
   </main>
 
   <el-dialog v-model="renameOpen" :title="t('rename')" width="min(420px, calc(100vw - 24px))"><el-form @submit.prevent="saveRename"><el-form-item :label="t('name')"><el-input v-model="renameName" maxlength="64" /></el-form-item><div class="form-actions"><el-button @click="renameOpen=false">{{ t('cancel') }}</el-button><el-button native-type="submit" type="primary" :loading="renameBusy">{{ t('save') }}</el-button></div></el-form></el-dialog>
-  <el-dialog v-model="editOpen" :title="t('editForward')" width="min(940px, calc(100vw - 24px))" @closed="cancelEdit"><ForwardForm v-model:port="editDraft.port" v-model:target="editDraft.target" title="" :editing="false" :busy="actionBusy || previewBusy" :available-ports="editPorts" :pool-enabled="poolEnabled" :port-hint="editHint" :port-valid="editValid" :presets="presets" :labels="{publicPort:t('publicPort'),lanAddress:t('lanAddress'),add:t('save'),create:t('newForward'),preset:t('preset')}" @preset="editPreset" @save="saveEdit"><template v-if="selected?.protocol === 'weroxy'"><el-form-item :label="t('dataPortPolicy')"><el-select v-model="editDraft.mode"><el-option value="shared" :label="t('shared')"/><el-option value="exclusive" :label="t('exclusive')"/></el-select></el-form-item><el-form-item :label="t('minPorts')"><el-input-number v-model="editDraft.min" :min="1" :max="editDraft.preferred"/></el-form-item><el-form-item :label="t('preferredPorts')"><el-input-number v-model="editDraft.preferred" :min="editDraft.min" :max="editDraft.max"/></el-form-item><el-form-item :label="t('maxPorts')"><el-input-number v-model="editDraft.max" :min="editDraft.preferred" :max="200"/></el-form-item></template></ForwardForm></el-dialog>
+  <el-dialog v-model="editOpen" :title="t('editForward')" width="min(940px, calc(100vw - 24px))" @closed="cancelEdit"><ForwardForm v-model:port="editDraft.port" v-model:target="editDraft.target" v-model:source-mode="editDraft.sourceMode" v-model:source-text="editDraft.sourceText" title="" :editing="false" :busy="actionBusy || previewBusy" :available-ports="editPorts" :pool-enabled="poolEnabled" :port-hint="editHint" :port-valid="editValid" :presets="presets" :labels="{publicPort:t('publicPort'),lanAddress:t('lanAddress'),add:t('save'),create:t('newForward'),preset:t('preset')}" @preset="editPreset" @save="saveEdit"><template v-if="selected?.protocol === 'weroxy'"><el-form-item :label="t('dataPortPolicy')"><el-select v-model="editDraft.mode"><el-option value="shared" :label="t('shared')"/><el-option value="exclusive" :label="t('exclusive')"/></el-select></el-form-item><el-form-item :label="t('minPorts')"><el-input-number v-model="editDraft.min" :min="1" :max="editDraft.preferred"/></el-form-item><el-form-item :label="t('preferredPorts')"><el-input-number v-model="editDraft.preferred" :min="editDraft.min" :max="editDraft.max"/></el-form-item><el-form-item :label="t('maxPorts')"><el-input-number v-model="editDraft.max" :min="editDraft.preferred" :max="200"/></el-form-item></template></ForwardForm></el-dialog>
   <el-dialog :model-value="ask !== null" :title="ask?.title" width="min(460px, calc(100vw - 24px))" @close="ask = null">
     <p>{{ ask?.detail }}</p>
     <template #footer>

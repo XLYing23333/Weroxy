@@ -2,8 +2,8 @@
 set -eu
 # This hook is called only for actual removal, not a package upgrade.
 if [ -d /run/systemd/system ]; then
- systemctl stop weroxycli.service || :
- systemctl disable weroxycli.service || :
+ systemctl stop weroxycli.service
+ systemctl disable weroxycli.service
 fi
 # Remove only the exact drop-in created by this package.
 dropin=/etc/systemd/system/weroxycli.service.d/package-hardening.conf

@@ -6,11 +6,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -23,28 +21,32 @@ import (
 
 const (
 	cookieName              = "weroxy_session"
+	secureCookieName        = "__Host-weroxy_session"
 	jsonBodyLimit     int64 = 1 << 16
 	backupUploadLimit int64 = 33 << 20
 )
 
 // Options starts the management HTTP listener.
 type Options struct {
-	Addr        string
-	QuickList   http.Handler
-	DB          *sqlite.DB
-	Log         *logging.Logger
-	Hub         *Hub
-	DataDir     string
-	DataPlane   bool
-	Firewall    *firewallsync.Manager
-	Ready       func() bool
-	SetupOutput io.Writer
+	Addr      string
+	QuickList http.Handler
+	DB        *sqlite.DB
+	Log       *logging.Logger
+	Hub       *Hub
+	DataDir   string
+	DataPlane bool
+	Firewall  *firewallsync.Manager
+	Ready     func() bool
 }
 
 // Start listens until the context ends. The address is the bound host:port.
 func Start(ctx context.Context, opt Options) (string, error) {
 	if opt.DB == nil {
 		return "", errors.New("management database required")
+	}
+	peers, err := loadProxyPeers(opt.DataDir)
+	if err != nil {
+		return "", err
 	}
 	if opt.Hub == nil {
 		opt.Hub = &Hub{}
@@ -106,7 +108,7 @@ func Start(ctx context.Context, opt Options) (string, error) {
 	mux.HandleFunc("/api/", handler.serve)
 	mux.HandleFunc("/", serveStatic)
 	server := &http.Server{
-		Handler:           mux,
+		Handler:           peers.handler(mux),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       20 * time.Second,
 		IdleTimeout:       60 * time.Second,
@@ -135,21 +137,13 @@ func Start(ctx context.Context, opt Options) (string, error) {
 			_ = server.Close()
 		}
 	}()
-	ln = newBudgetListener(ln)
+	ln = newBudgetListener(ln, peers)
 	go func() {
 		err := server.Serve(ln)
 		if err != nil && !errors.Is(err, http.ErrServerClosed) && opt.Log != nil {
 			opt.Log.Error("web closed", map[string]string{"err": err.Error()})
 		}
 	}()
-	if handler.setupToken != "" {
-		out := opt.SetupOutput
-		if out == nil {
-			out = os.Stdout
-		}
-		_, port, _ := net.SplitHostPort(ln.Addr().String())
-		fmt.Fprintf(out, "Administrator setup: http://<server-IP>:%s/init%s (replace <server-IP>; this path expires after setup)\n", port, handler.setupToken)
-	}
 	return ln.Addr().String(), nil
 }
 
@@ -268,8 +262,11 @@ func (a *api) serve(w http.ResponseWriter, r *http.Request) {
 	case path == "/api/v1/settings/quick-list" && (r.Method == http.MethodGet || r.Method == http.MethodPut):
 		a.quickListSettings(w, r)
 	case path == "/api/v1/auth/logout" && r.Method == http.MethodPost:
-		_ = a.db.RevokeAdminSession(r.Context(), digest)
-		clearCookie(w)
+		if err := a.db.RevokeAdminSession(r.Context(), digest); err != nil {
+			writeError(w, http.StatusServiceUnavailable, "logout_failed")
+			return
+		}
+		clearCookie(w, r)
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	case path == "/api/v1/auth/password" && r.Method == http.MethodPost:
 		a.password(w, r, user)
@@ -351,7 +348,7 @@ func (a *api) serve(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) session(r *http.Request) (string, []byte, bool) {
-	cookie, err := r.Cookie(cookieName)
+	cookie, err := r.Cookie(sessionCookie(r).Name)
 	if err != nil || cookie.Value == "" {
 		return "", nil, false
 	}
@@ -394,27 +391,33 @@ func writeError(w http.ResponseWriter, status int, code string) {
 	writeJSON(w, status, map[string]string{"error": code})
 }
 
-func setCookie(w http.ResponseWriter, r *http.Request, token string) {
-	http.SetCookie(w, &http.Cookie{
+func sessionCookie(r *http.Request) http.Cookie {
+	// The reverse proxy overwrites X-Forwarded-Proto with the public scheme.
+	// Session cookies are scoped to the hostname and shared across its ports.
+	cookie := http.Cookie{
 		Name:     cookieName,
-		Value:    token,
 		Path:     "/",
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
-		Secure:   false,
-		MaxAge:   24 * 60 * 60,
-	})
+	}
+	if r.Header.Get("X-Forwarded-Proto") == "https" {
+		cookie.Name = secureCookieName
+		cookie.Secure = true
+	}
+	return cookie
 }
 
-func clearCookie(w http.ResponseWriter) {
-	http.SetCookie(w, &http.Cookie{
-		Name:     cookieName,
-		Value:    "",
-		Path:     "/",
-		HttpOnly: true,
-		SameSite: http.SameSiteLaxMode,
-		MaxAge:   -1,
-	})
+func setCookie(w http.ResponseWriter, r *http.Request, token string) {
+	cookie := sessionCookie(r)
+	cookie.Value = token
+	cookie.MaxAge = 24 * 60 * 60
+	http.SetCookie(w, &cookie)
+}
+
+func clearCookie(w http.ResponseWriter, r *http.Request) {
+	cookie := sessionCookie(r)
+	cookie.MaxAge = -1
+	http.SetCookie(w, &cookie)
 }
 
 // sameOrigin rejects cross-site browser writes before authentication or password hashing.
@@ -423,20 +426,20 @@ func sameOrigin(r *http.Request) bool {
 	if r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions {
 		return true
 	}
-	if r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+	site := r.Header.Get("Sec-Fetch-Site")
+	if site != "" && site != "same-origin" {
 		return false
 	}
 	origin := r.Header.Get("Origin")
+	if r.Header.Get("X-Forwarded-Proto") == "https" {
+		// Require the browser to confirm the origin and the proxy to preserve its Host.
+		return site == "same-origin" && origin == "https://"+r.Host
+	}
 	if origin == "" {
 		host, _, err := net.SplitHostPort(r.RemoteAddr)
 		return err == nil && net.ParseIP(host) != nil && net.ParseIP(host).IsLoopback()
 	}
-	parsed, err := url.Parse(origin)
-	if err != nil || parsed.User != nil || parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" {
-		return false
-	}
-	scheme := "http"
-	return parsed.Scheme == scheme && parsed.Host == r.Host
+	return origin == "http://"+r.Host
 }
 
 func (a *api) backgroundDeviceStatus(ctx context.Context) {

@@ -7,9 +7,15 @@ import (
 	"encoding/json"
 	"io"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -113,6 +119,109 @@ func TestManagementSessionAndForwards(t *testing.T) {
 		t.Fatal("password echoed")
 	}
 	client.Jar.SetCookies(loginReq.URL, loginRes.Cookies())
+
+	t.Run("logout reports a failed revocation", func(t *testing.T) {
+		if err := db.Do(ctx, func(tx *sql.Tx) error {
+			_, err := tx.Exec(`CREATE TEMP TRIGGER fail_logout BEFORE UPDATE OF revoked ON admin_sessions BEGIN SELECT RAISE(ABORT, 'write unavailable'); END`)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if err := db.Do(ctx, func(tx *sql.Tx) error { _, err := tx.Exec("DROP TRIGGER fail_logout"); return err }); err != nil {
+				t.Fatal(err)
+			}
+		}()
+		res, err := client.Post(base+"/api/v1/auth/logout", "application/json", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		if res.StatusCode != 503 || len(res.Cookies()) != 0 {
+			t.Fatal("failed revocation acknowledged or cookie cleared")
+		}
+	})
+
+	t.Run("HTTPS reverse proxy session and settings", func(t *testing.T) {
+		upstream, err := url.Parse(base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		proxy := httptest.NewTLSServer(&httputil.ReverseProxy{
+			Rewrite: func(r *httputil.ProxyRequest) {
+				r.SetURL(upstream)
+				r.Out.Host = r.In.Host
+				r.SetXForwarded()
+			},
+		})
+		defer proxy.Close()
+		proxyClient := proxy.Client()
+		proxyClient.Jar = client.Jar
+		checkSession := func(c *http.Client, entry string, want int) {
+			t.Helper()
+			res, err := c.Get(entry + "/api/v1/auth/session")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer res.Body.Close()
+			if res.StatusCode != want {
+				t.Fatalf("session at %s: status=%d want=%d", entry, res.StatusCode, want)
+			}
+		}
+		checkSession(proxyClient, proxy.URL, http.StatusUnauthorized)
+
+		post := func(origin, site string, want int) []*http.Cookie {
+			t.Helper()
+			req, err := http.NewRequest(http.MethodPost, proxy.URL+"/api/v1/auth/login", strings.NewReader(`{"username":"admin","password":"correct-horse-1"}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Origin", origin)
+			req.Header.Set("Sec-Fetch-Site", site)
+			res, err := proxyClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer res.Body.Close()
+			if res.StatusCode != want {
+				t.Fatalf("origin=%q site=%q status=%d want=%d", origin, site, res.StatusCode, want)
+			}
+			return res.Cookies()
+		}
+
+		post(proxy.URL, "", http.StatusForbidden)
+		post(proxy.URL, "cross-site", http.StatusForbidden)
+		post(proxy.URL, "same-site", http.StatusForbidden)
+		post("https://other.example", "same-origin", http.StatusForbidden)
+		post("http://"+strings.TrimPrefix(proxy.URL, "https://"), "same-origin", http.StatusForbidden)
+
+		cookies := post(proxy.URL, "same-origin", http.StatusOK)
+		if len(cookies) != 1 || cookies[0].Name != secureCookieName || !cookies[0].Secure || !cookies[0].HttpOnly {
+			t.Fatal("HTTPS login did not issue a Secure, HttpOnly session cookie")
+		}
+		checkSession(proxyClient, proxy.URL, http.StatusOK)
+		checkSession(client, base, http.StatusOK)
+
+		put := putJSON(t, proxyClient, proxy.URL+"/api/v1/settings", `{"locale":"zh","theme":"light"}`)
+		if !bytes.Contains(put, []byte(`"locale":"zh"`)) {
+			t.Fatalf("save HTTPS settings: %s", put)
+		}
+		res, err := proxyClient.Get(proxy.URL + "/api/v1/settings")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		var appearance struct {
+			Locale string `json:"locale"`
+			Theme  string `json:"theme"`
+		}
+		if err := json.NewDecoder(res.Body).Decode(&appearance); err != nil || res.StatusCode != http.StatusOK || appearance.Locale != "zh" || appearance.Theme != "light" {
+			t.Fatalf("HTTPS settings status=%d appearance=%+v error=%v", res.StatusCode, appearance, err)
+		}
+		postJSON(t, proxyClient, proxy.URL+"/api/v1/auth/logout", "")
+		checkSession(proxyClient, proxy.URL, http.StatusUnauthorized)
+		checkSession(client, base, http.StatusOK)
+	})
 
 	for _, tc := range []struct {
 		body string
@@ -236,6 +345,81 @@ func TestManagementSessionAndForwards(t *testing.T) {
 	if strings.Contains(string(againBody), `"client_version":"1`) || strings.Contains(string(againBody), "lanproxy-client") {
 		t.Fatalf("legacy version was invented: %s", againBody)
 	}
+	t.Run("forward source access", func(t *testing.T) {
+		for _, tc := range []struct{ protocol, device string }{{"legacy", "old"}, {"weroxy", "box"}} {
+			t.Run(tc.protocol, func(t *testing.T) {
+				body := map[string]any{"protocol": tc.protocol, "device": tc.device, "listen": "127.0.0.1:29055", "target": "127.0.0.1:22", "source_mode": "allowlist", "source_addresses": []string{"192.0.2.5", "2001:db8::1/64"}}
+				post := func(path string) string {
+					t.Helper()
+					encoded, err := json.Marshal(body)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return string(postJSON(t, client, base+"/api/v1/forwards"+path, string(encoded)))
+				}
+				check := func(want ...string) {
+					t.Helper()
+					res, err := client.Get(base + "/api/v1/devices/" + tc.device)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer res.Body.Close()
+					var device struct {
+						Forwards []struct {
+							Listen  string
+							Sources []string `json:"source_addresses"`
+						}
+					}
+					if err := json.NewDecoder(res.Body).Decode(&device); err != nil {
+						t.Fatal(err)
+					}
+					for _, row := range device.Forwards {
+						if row.Listen == body["listen"] {
+							if row.Sources == nil || !slices.Equal(row.Sources, want) {
+								t.Fatalf("got %v, want %v", row.Sources, want)
+							}
+							return
+						}
+					}
+					t.Fatal("forward absent")
+				}
+				if got := post(""); !strings.Contains(got, "29055") {
+					t.Fatal(got)
+				}
+				check("192.0.2.5", "2001:db8::/64")
+				body["previous_listen"] = body["listen"]
+				body["listen"] = "127.0.0.1:29056"
+				delete(body, "source_mode")
+				delete(body, "source_addresses")
+				if got := post(""); !strings.Contains(got, "29056") {
+					t.Fatal(got)
+				}
+				check("192.0.2.5", "2001:db8::/64")
+				body["previous_listen"] = body["listen"]
+				body["source_mode"] = "allowlist"
+				for _, invalid := range [][]string{{}, {"invalid-ip"}} {
+					body["source_addresses"] = invalid
+					for _, path := range []string{"/preview", ""} {
+						if got := post(path); !strings.Contains(got, "invalid_forward_sources") {
+							t.Fatal(got)
+						}
+					}
+					check("192.0.2.5", "2001:db8::/64")
+				}
+				body["source_addresses"] = []string{"198.51.100.0/24"}
+				post("")
+				check("198.51.100.0/24")
+				body["source_mode"] = "all"
+				delete(body, "source_addresses")
+				post("")
+				check()
+				body = map[string]any{"protocol": tc.protocol, "device": tc.device, "listen": body["listen"]}
+				if got := post("/delete"); !strings.Contains(got, `"ok":true`) {
+					t.Fatal(got)
+				}
+			})
+		}
+	})
 	changed := postJSON(t, client, base+"/api/v1/devices/key", `{"name":"old","protocol":"legacy","client_key":"legacy-key-2"}`)
 	if !strings.Contains(string(changed), "legacy-key-2") {
 		t.Fatalf("replace=%s", changed)
@@ -387,7 +571,7 @@ func TestSetupOnce(t *testing.T) {
 	defer log.Close()
 	runCtx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	addr, err := Start(runCtx, Options{Addr: "127.0.0.1:0", DB: db, Log: log, DataDir: dir, SetupOutput: io.Discard})
+	addr, err := Start(runCtx, Options{Addr: "127.0.0.1:0", DB: db, Log: log, DataDir: dir})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -558,6 +742,10 @@ func testJSON(t *testing.T, client *http.Client, url, body, method string) []byt
 		t.Fatal(err)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if req.URL.Scheme == "https" {
+		req.Header.Set("Origin", "https://"+req.URL.Host)
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+	}
 	if domain := testMutationDomain(req.URL.Path); domain != "" {
 		revisions, err := client.Get(req.URL.Scheme + "://" + req.URL.Host + "/api/v1/config/revisions")
 		if err != nil {
@@ -590,4 +778,76 @@ func postJSON(t *testing.T, client *http.Client, url, body string) []byte {
 
 func putJSON(t *testing.T, client *http.Client, url, body string) []byte {
 	return testJSON(t, client, url, body, http.MethodPut)
+}
+
+func TestTrustedProxyClientBudgets(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "trusted-proxies"), []byte("127.0.0.1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	peers, err := loadProxyPeers(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := parseProxyPeers("0.0.0.0/0"); err == nil {
+		t.Fatal("accepted network as trusted peer")
+	}
+	release := make(chan struct{})
+	defer close(release)
+	entered := make(chan struct{}, managementConnectionsPerIP)
+	h := peers.handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/wait" {
+			entered <- struct{}{}
+			<-release
+		}
+		w.Write([]byte(r.RemoteAddr))
+	}))
+	request := func(path, peer, forward string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("GET", path, nil)
+		r.RemoteAddr = peer
+		r.Header.Set("X-Forwarded-For", forward)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	const proxy = "127.0.0.1:9000"
+	for i := 0; i < managementConnectionsPerIP; i++ {
+		go request("/wait", proxy, "192.0.2.1")
+		<-entered
+	}
+	if w := request("/", proxy, "192.0.2.1"); w.Code != 429 {
+		t.Fatal(w.Code)
+	}
+	if w := request("/", proxy, "192.0.2.2"); w.Code != 200 || w.Body.String() != "192.0.2.2:0" {
+		t.Fatal(w)
+	}
+	if w := request("/", "192.0.2.10:1000", "192.0.2.1"); w.Body.String() != "192.0.2.10:1000" {
+		t.Fatal(w)
+	}
+	if w := request("/", proxy, "192.0.2.1,192.0.2.2"); w.Code != 400 {
+		t.Fatal(w)
+	}
+}
+
+func TestProxyCanUseMoreThanOneClientSocketBudget(t *testing.T) {
+	base, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer base.Close()
+	peers, _ := parseProxyPeers("127.0.0.1")
+	listener := newBudgetListener(base, peers)
+	for i := 0; i <= managementConnectionsPerIP; i++ {
+		conn, err := net.DialTimeout("tcp4", base.Addr().String(), time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		base.(*net.TCPListener).SetDeadline(time.Now().Add(time.Second))
+		c, err := listener.Accept()
+		if err != nil {
+			t.Fatalf("proxy connection %d: %v", i+1, err)
+		}
+		defer c.Close()
+	}
 }

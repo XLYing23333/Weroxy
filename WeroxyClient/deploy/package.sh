@@ -13,7 +13,8 @@ if [[ -n $(find "$out_dir" -mindepth 1 -maxdepth 1 -print -quit) ]]; then echo '
 work_dir=$(mktemp -d /tmp/weroxy-native-package.XXXXXX)
 trap 'rm -rf -- "$work_dir"' EXIT
 export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(git -C "$repo_dir" log -1 --format=%ct)}
-export CGO_ENABLED=0 GOTOOLCHAIN=local GOAMD64=v1 GOARM64=v8.0
+GOTOOLCHAIN=$(awk '$1 == "go" { print "go" $2 }' "$repo_dir/WeroxyClient/go.mod")
+export CGO_ENABLED=0 GOTOOLCHAIN GOAMD64=v1 GOARM64=v8.0
 for arch in amd64 arm64; do
  (cd "$repo_dir/WeroxyClient" && GOOS=linux GOARCH=$arch "$go_bin" build -trimpath -buildvcs=false -ldflags "-s -w -X weroxy/client/internal/buildinfo.Version=$version" -o "$work_dir/weroxy-client-$arch" ./cmd/weroxy-client)
 done

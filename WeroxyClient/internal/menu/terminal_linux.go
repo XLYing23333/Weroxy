@@ -8,7 +8,7 @@ import (
 	"golang.org/x/sys/unix"
 	"io"
 	"os"
-	"strings"
+
 	"unicode/utf8"
 )
 
@@ -105,6 +105,7 @@ func (t *linuxTerminal) read(timeout int) error {
 	return nil
 }
 func (t *linuxTerminal) Key(ctx context.Context) (string, error) {
+	rows, cols := t.Size()
 	for {
 		if ctx.Err() != nil {
 			return "", ctx.Err()
@@ -114,27 +115,54 @@ func (t *linuxTerminal) Key(ctx context.Context) (string, error) {
 				return "", err
 			}
 			if len(t.buffer) == 0 {
-				return "resize", nil
+				if r, c := t.Size(); r != rows || c != cols {
+					return "resize", nil
+				}
+				continue
 			}
 		}
 		b := t.buffer[0]
 		if b == 27 {
-			if len(t.buffer) < 3 {
+			t.buffer = t.buffer[1:]
+			if len(t.buffer) == 0 {
 				if err := t.read(30); err != nil {
 					return "", err
 				}
 			}
-			for _, seq := range []string{"\x1b[A", "\x1bOA", "\x1b[B", "\x1bOB"} {
-				if strings.HasPrefix(string(t.buffer), seq) {
-					t.buffer = t.buffer[len(seq):]
-					if seq[len(seq)-1] == 'A' {
-						return "up", nil
-					}
-					return "down", nil
-				}
+			if len(t.buffer) == 0 || (t.buffer[0] != '[' && t.buffer[0] != 'O') {
+				return "esc", nil
 			}
 			t.buffer = t.buffer[1:]
-			return "esc", nil
+			// Consume the complete CSI or SS3 sequence, including modifier parameters.
+			for {
+				if len(t.buffer) == 0 {
+					if err := t.read(30); err != nil {
+						return "", err
+					}
+					if len(t.buffer) == 0 {
+						break
+					}
+				}
+				c := t.buffer[0]
+				if c < 0x20 || c > 0x7e {
+					break
+				}
+				t.buffer = t.buffer[1:]
+				if c >= 0x40 {
+					switch c {
+					case 'A':
+						return "up", nil
+					case 'B':
+						return "down", nil
+					case 'C':
+						return "right", nil
+					case 'D':
+						return "left", nil
+					}
+					break
+				}
+			}
+			continue
 		}
 		if b == '\n' || b == '\r' {
 			t.buffer = t.buffer[1:]
@@ -143,6 +171,14 @@ func (t *linuxTerminal) Key(ctx context.Context) (string, error) {
 		if b == 127 || b == 8 {
 			t.buffer = t.buffer[1:]
 			return "backspace", nil
+		}
+		if b == 21 {
+			t.buffer = t.buffer[1:]
+			return "clear-input", nil
+		}
+		if b == 18 {
+			t.buffer = t.buffer[1:]
+			return "toggle-secret", nil
 		}
 		if b == 4 {
 			return "", io.EOF

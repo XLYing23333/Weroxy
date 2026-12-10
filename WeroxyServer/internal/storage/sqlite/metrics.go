@@ -206,37 +206,50 @@ func (db *DB) PruneMetricHistory(ctx context.Context, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	return db.runRetention(ctx, "metric_history", now, func(tx *sql.Tx) (int64, error) {
-		var deleted int64
-		cutoffs := []struct {
-			table string
-			age   time.Duration
-		}{
-			{"metric_samples", time.Duration(settings.FineDays) * 24 * time.Hour}, {"metric_minutes", time.Duration(settings.FineDays) * 24 * time.Hour},
-			{"metric_five_minutes", time.Duration(settings.FiveMinuteDays) * 24 * time.Hour}, {"metric_hours", time.Duration(settings.HourlyDays) * 24 * time.Hour},
-			{"metric_batches", 48 * time.Hour},
+	var total int64
+	// Yield the writer between batches. A full batch signals remaining backlog.
+	for {
+		var batchRows int64
+		more := false
+		err := db.runRetention(ctx, "metric_history", now, func(tx *sql.Tx) (int64, error) {
+			more = false
+			var deleted int64
+			cutoffs := []struct {
+				table string
+				age   time.Duration
+			}{
+				{"metric_samples", time.Duration(settings.FineDays) * 24 * time.Hour}, {"metric_minutes", time.Duration(settings.FineDays) * 24 * time.Hour},
+				{"metric_five_minutes", time.Duration(settings.FiveMinuteDays) * 24 * time.Hour}, {"metric_hours", time.Duration(settings.HourlyDays) * 24 * time.Hour},
+				{"metric_batches", time.Duration(max(2, settings.FineDays)) * 24 * time.Hour},
+			}
+			for _, item := range cutoffs {
+				column := "bucket_at"
+				if item.table == "metric_samples" {
+					column = "sampled_at"
+				}
+				if item.table == "metric_batches" {
+					column = "written_at"
+				}
+				query := `DELETE FROM ` + item.table + ` WHERE rowid IN (SELECT rowid FROM ` + item.table + ` WHERE ` + column + ` < ? LIMIT 2048)`
+				result, err := tx.ExecContext(ctx, query, now.Add(-item.age).UTC().Format("2006-01-02T15:04:05.000000000Z07:00"))
+				if err != nil {
+					return 0, err
+				}
+				n, err := result.RowsAffected()
+				if err != nil {
+					return 0, err
+				}
+				deleted += n
+				more = more || n == 2048
+			}
+			batchRows = deleted
+			return total + deleted, nil
+		})
+		if err != nil || !more {
+			return err
 		}
-		for _, item := range cutoffs {
-			column := "bucket_at"
-			if item.table == "metric_samples" {
-				column = "sampled_at"
-			}
-			if item.table == "metric_batches" {
-				column = "written_at"
-			}
-			query := `DELETE FROM ` + item.table + ` WHERE rowid IN (SELECT rowid FROM ` + item.table + ` WHERE ` + column + ` < ? LIMIT 2048)`
-			result, err := tx.ExecContext(ctx, query, now.Add(-item.age).UTC().Format("2006-01-02T15:04:05.000000000Z07:00"))
-			if err != nil {
-				return 0, err
-			}
-			n, err := result.RowsAffected()
-			if err != nil {
-				return 0, err
-			}
-			deleted += n
-		}
-		return deleted, nil
-	})
+		total += batchRows
+	}
 }
 
 // MetricPoint is one stored aggregate. A gap indicates a missed sampling

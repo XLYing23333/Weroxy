@@ -148,25 +148,41 @@ func Purge(path string) error {
 	if err != nil || !dirInfo.IsDir() || dirInfo.Mode()&os.ModeSymlink != 0 {
 		return errors.New("Profile directory must be an ordinary directory")
 	}
-	cfg, _ := Load(path)
-	files := []string{path, filepath.Join(dir, "weroxy-client.status")}
-	if filepath.Base(dir) == "weroxy_client" || dir == "/etc/weroxycli" {
-		files = append(files, filepath.Join(dir, "weroxy-tls.crt"), filepath.Join(dir, "client.key"))
-	}
-	if cfg.KeyPath != "" && filepath.Clean(filepath.Dir(cfg.KeyPath)) == dir {
-		files = append(files, cfg.KeyPath)
-	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return err
 	}
+	cfg, _ := readProfile(path)
+	var files []string
+	base := filepath.Base(path)
+	dedicated := base == "client.conf" && (filepath.Base(dir) == "weroxy_client" || dir == "/etc/weroxycli")
+	var credentials []string
+	sharedKey := false
 	for _, entry := range entries {
 		name := entry.Name()
-		if (filepath.Base(dir) == "weroxy_client" || dir == "/etc/weroxycli") && strings.HasPrefix(name, ".weroxy-key-") || strings.HasPrefix(name, filepath.Base(path)+".repair-") {
+		switch {
+		case name == base:
+		case strings.HasPrefix(name, base+".repair-"):
 			files = append(files, filepath.Join(dir, name))
+		case strings.HasPrefix(name, ".weroxy-key-"), name == "client.key", name == "weroxy-tls.crt", name == "weroxy-client.status":
+			credentials = append(credentials, filepath.Join(dir, name))
+		default:
+			// Other profiles can use the same directory and their own generated keys.
+			dedicated = false
+			if cfg.KeyPath != "" && entry.Type().IsRegular() {
+				sibling, err := readProfile(filepath.Join(dir, name))
+				if err == nil && filepath.Clean(sibling.KeyPath) == filepath.Clean(cfg.KeyPath) {
+					sharedKey = true
+				}
+			}
 		}
 	}
-	for _, item := range files {
+	if dedicated {
+		files = append(files, credentials...)
+	} else if !sharedKey && filepath.Dir(cfg.KeyPath) == dir && (filepath.Base(cfg.KeyPath) == "client.key" || strings.HasPrefix(filepath.Base(cfg.KeyPath), ".weroxy-key-")) {
+		files = append(files, cfg.KeyPath)
+	}
+	for _, item := range append(files, path) {
 		if err := os.Remove(item); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}

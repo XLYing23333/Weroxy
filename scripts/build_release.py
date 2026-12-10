@@ -42,7 +42,8 @@ def main():
     commit = run('git','rev-parse','HEAD',capture=True)
     epoch = run('git','show','-s','--format=%ct','HEAD',capture=True)
     go = os.environ.get('GO_BIN','go')
-    env = dict(os.environ, SOURCE_DATE_EPOCH=epoch, CGO_ENABLED='0', GOTOOLCHAIN='local', GOOS='linux', GOARCH='amd64', GOAMD64='v1')
+    toolchain = 'go' + re.search(r'^go (\S+)$', (ROOT/'WeroxyServer/go.mod').read_text(), re.M)[1]
+    env = dict(os.environ, SOURCE_DATE_EPOCH=epoch, CGO_ENABLED='0', GOTOOLCHAIN=toolchain, GOOS='linux', GOARCH='amd64', GOAMD64='v1')
     output = ROOT/'dist/github'/version
     if output.exists():
         raise SystemExit('Release output already exists: '+str(output))
@@ -83,7 +84,7 @@ def main():
         info=json.loads(run('docker','image','inspect',image,capture=True))[0]
         build=dict(version=version,baseline_commit=commit,includes_uncommitted_changes=False,
                    architecture='linux/amd64',image_config_digest=info['Id'],image_manifest_digest=info['Id'],
-                   go_version=run(go,'version',capture=True),node_version=run('node','--version',capture=True),
+                   go_version=run(go,'version',capture=True,env=env),node_version=run('node','--version',capture=True),
                    built_at=datetime.datetime.now(datetime.timezone.utc).isoformat(),remote_deployed=False,
                    source_manifest_sha256=sha(output/'SOURCE_SHA256SUMS'),binary_sha256=sha(stage/'weroxy-Server'), ca_bundle_sha256=sha(stage/'ca-certificates.crt'), ca_root_count=len(ca_files), ca_source='system Mozilla public roots')
         write_json(stage/'BUILD.json',build)

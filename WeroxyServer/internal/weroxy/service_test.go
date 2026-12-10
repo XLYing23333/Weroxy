@@ -10,9 +10,11 @@ import (
 	"runtime"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"weroxy/server/internal/legacy"
+	"weroxy/server/internal/policy"
 	wp "weroxy/server/internal/protocol/weroxy"
 	"weroxy/server/internal/secure"
 )
@@ -647,4 +649,119 @@ func TestUnauthenticatedHelloCannotExtendBudget(t *testing.T) {
 	case <-time.After(400 * time.Millisecond):
 		t.Fatal("HELLO flood extended authentication indefinitely")
 	}
+}
+
+func TestReadyTransferOutlivesHandshakeWait(t *testing.T) {
+	visitor, left := net.Pipe()
+	right, target := net.Pipe()
+	defer left.Close()
+	defer right.Close()
+	defer visitor.Close()
+	defer target.Close()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		spliceLimited(left, right, nil, nil, policy.Rule{WaitSec: policy.Limit{Set: true, Value: 1}})
+	}()
+	go io.Copy(io.Discard, target)
+	if _, err := visitor.Write([]byte("first")); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(1100 * time.Millisecond)
+	visitor.SetWriteDeadline(time.Now().Add(time.Second))
+	if _, err := visitor.Write([]byte("still active")); err != nil {
+		t.Fatal(err)
+	}
+	left.Close()
+	right.Close()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("copy did not stop")
+	}
+}
+
+type fullChunkReader struct{}
+
+func (fullChunkReader) Read(p []byte) (int, error) { return len(p), nil }
+
+func TestBandwidthPacingAcrossTenGiB(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		stream := paceReader{r: fullChunkReader{}, bps: 1 << 30}
+		buf := make([]byte, 32<<10)
+		start := time.Now()
+		for copied := int64(0); copied < 10<<30; {
+			n, err := stream.Read(buf)
+			if err != nil {
+				t.Fatal(err)
+			}
+			copied += int64(n)
+		}
+		if elapsed := time.Since(start); elapsed < 9999*time.Millisecond || elapsed > 10*time.Second {
+			t.Fatalf("10 GiB at 1 GiB/s took %s", elapsed)
+		}
+	})
+}
+
+func TestPendingTransferHonorsShorterHandshakeWait(t *testing.T) {
+	rules := &policy.Table{}
+	rules.Replace(policy.Rule{WaitSec: policy.Limit{Set: true, Value: 1}}, nil, nil)
+	forward := Forward{ID: 1, DeviceID: 1, Listen: "127.0.0.1:0", Target: "127.0.0.1:9", Enabled: true}
+	svc := New(Options{Rules: rules, TicketTTL: time.Minute, Forwards: []Forward{forward}, Devices: []Device{{ID: 1, Name: "test"}}})
+	ln, err := net.Listen("tcp", forward.Listen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	svc.forwardLns[forward.ID] = ln
+	svc.dataAddr = "127.0.0.1:29101"
+	svc.controls[1] = &control{send: make(chan wp.Frame, 2), done: make(chan struct{})}
+	visitor, peer := net.Pipe()
+	defer peer.Close()
+	defer visitor.Close()
+	svc.onVisitor(forward, visitor)
+	select {
+	case <-svc.controls[1].send:
+	default:
+		t.Fatal("session was not admitted")
+	}
+	peer.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if _, err := peer.Read(make([]byte, 1)); err != io.EOF {
+		t.Fatal("handshake did not expire", err)
+	}
+	svc.mu.Lock()
+	defer svc.mu.Unlock()
+	if svc.pending != 0 || len(svc.sessions) != 0 {
+		t.Fatal("expired handshake retained resources")
+	}
+}
+
+func TestIdleTimeoutUsesProgressInEitherDirection(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a, left := net.Pipe()
+		right, b := net.Pipe()
+		defer a.Close()
+		defer b.Close()
+		defer left.Close()
+		defer right.Close()
+		done := make(chan struct{})
+		go func() {
+			spliceLimited(left, right, nil, nil, policy.Rule{IdleSec: policy.Limit{Set: true, Value: 1}})
+			close(done)
+		}()
+		go io.Copy(io.Discard, b)
+		for i := 0; i < 8; i++ {
+			time.Sleep(250 * time.Millisecond)
+			if _, err := a.Write([]byte("data")); err != nil {
+				t.Fatalf("one-way transfer closed at sample %d: %v", i, err)
+			}
+		}
+		time.Sleep(1100 * time.Millisecond)
+		synctest.Wait()
+		select {
+		case <-done:
+		default:
+			t.Fatal("idle transfer stayed open")
+		}
+	})
 }

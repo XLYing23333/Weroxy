@@ -74,7 +74,10 @@ type closedSession struct {
 // Counters is the process-local business-byte table.
 type Counters struct {
 	visitors          map[visitorKey]*VisitorTotal
+	activeVisitors    map[visitorKey]int
 	visitorDirty      map[visitorKey]bool
+	visitorClean      map[visitorKey]struct{}
+	visitorVersion    uint64
 	runID             string
 	dirty             map[string]Session
 	droppedDetails    uint64
@@ -106,7 +109,7 @@ func New() *Counters {
 
 func newCounters(runID string) *Counters {
 	return &Counters{
-		visitors: map[visitorKey]*VisitorTotal{}, visitorDirty: map[visitorKey]bool{},
+		activeVisitors: make(map[visitorKey]int), visitors: map[visitorKey]*VisitorTotal{}, visitorDirty: map[visitorKey]bool{}, visitorClean: map[visitorKey]struct{}{},
 		runID: runID, dirty: map[string]Session{},
 		sessions: map[string]*Session{}, rejected: map[string]uint64{}, failures: map[string]uint64{},
 		deviceUp: map[int64]uint64{}, deviceDown: map[int64]uint64{},
@@ -152,6 +155,12 @@ func (c *Counters) Annotate(protocol, id, device, ip, osName string) {
 	item.Device = device
 	if parsed := net.ParseIP(ip); parsed != nil {
 		ip = parsed.String()
+	}
+	if item.Active && item.IP != ip {
+		c.removeActiveVisitor(item)
+		if ip != "" {
+			c.activeVisitors[visitorKey{protocol, item.DeviceID, ip}]++
+		}
 	}
 	item.IP = ip
 	item.OS = osName
@@ -241,6 +250,7 @@ func (c *Counters) CloseWithReason(protocol, id, reason string) {
 	defer c.mu.Unlock()
 	key := key(protocol, id)
 	if item := c.sessions[key]; item != nil && item.Active {
+		c.removeActiveVisitor(item)
 		item.Active = false
 		item.Last = time.Now().UTC()
 		item.Ended = item.Last

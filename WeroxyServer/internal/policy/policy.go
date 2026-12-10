@@ -36,6 +36,9 @@ type Rule struct {
 	ConnectSec Limit
 	WaitSec    Limit
 	Bandwidth  Limit
+	// Pending quotas apply to the count at their original scope.
+	pendingScopes [3]Limit
+	scoped        bool
 }
 
 // Ban is a CIDR that rejects business visitors. It does not apply to control connections.
@@ -55,14 +58,16 @@ type Allow struct {
 // Effective keeps the tighter of each level. A child cannot loosen a parent.
 func Effective(global, device, forward Rule) Rule {
 	return Rule{
-		MaxPending: tighten(tighten(Limit{}, global.MaxPending), device.MaxPending, forward.MaxPending),
-		MaxPerIP:   tighten(tighten(Limit{}, global.MaxPerIP), device.MaxPerIP, forward.MaxPerIP),
-		RatePerSec: tighten(tighten(Limit{}, global.RatePerSec), device.RatePerSec, forward.RatePerSec),
-		Burst:      tighten(tighten(Limit{}, global.Burst), device.Burst, forward.Burst),
-		IdleSec:    tighten(tighten(Limit{}, global.IdleSec), device.IdleSec, forward.IdleSec),
-		ConnectSec: tighten(tighten(Limit{}, global.ConnectSec), device.ConnectSec, forward.ConnectSec),
-		WaitSec:    tighten(tighten(Limit{}, global.WaitSec), device.WaitSec, forward.WaitSec),
-		Bandwidth:  tighten(tighten(Limit{}, global.Bandwidth), device.Bandwidth, forward.Bandwidth),
+		pendingScopes: [3]Limit{global.MaxPending, device.MaxPending, forward.MaxPending},
+		scoped:        true,
+		MaxPending:    tighten(tighten(Limit{}, global.MaxPending), device.MaxPending, forward.MaxPending),
+		MaxPerIP:      tighten(tighten(Limit{}, global.MaxPerIP), device.MaxPerIP, forward.MaxPerIP),
+		RatePerSec:    tighten(tighten(Limit{}, global.RatePerSec), device.RatePerSec, forward.RatePerSec),
+		Burst:         tighten(tighten(Limit{}, global.Burst), device.Burst, forward.Burst),
+		IdleSec:       tighten(tighten(Limit{}, global.IdleSec), device.IdleSec, forward.IdleSec),
+		ConnectSec:    tighten(tighten(Limit{}, global.ConnectSec), device.ConnectSec, forward.ConnectSec),
+		WaitSec:       tighten(tighten(Limit{}, global.WaitSec), device.WaitSec, forward.WaitSec),
+		Bandwidth:     tighten(tighten(Limit{}, global.Bandwidth), device.Bandwidth, forward.Bandwidth),
 	}
 }
 
@@ -277,11 +282,16 @@ func matchScope(scope, key, deviceKey, forwardKey string) bool {
 }
 
 func (a *Admission) room(keys []string, ip string, rule Rule) string {
-	if rule.MaxPending.Set {
-		for _, key := range keys {
-			if a.pending[key] >= rule.MaxPending.Value {
-				return ReasonPending
-			}
+	if rule.Bandwidth.Set && rule.Bandwidth.Value == 0 {
+		return "bandwidth_limit"
+	}
+	for i, key := range keys {
+		limit := rule.MaxPending
+		if rule.scoped {
+			limit = rule.pendingScopes[i]
+		}
+		if limit.Set && a.pending[key] >= limit.Value {
+			return ReasonPending
 		}
 	}
 	if rule.MaxPerIP.Set && a.perIP[ip] >= rule.MaxPerIP.Value {

@@ -302,7 +302,7 @@ def summary():
             else:
                 value['health'] = 'stopped'
             if (core.DATA / 'host-port-plan.json').exists():
-                plan = json.loads((core.DATA / 'host-port-plan.json').read_text())
+                plan = json.loads(core.port_plan.read_publication(core.DATA / 'host-port-plan.json'))
                 port = next(out for out, inside in plan['ports'] if inside == 9415)
                 value['url'] = web_url(port)
         except (OSError, ValueError, KeyError, StopIteration, subprocess.SubprocessError):
@@ -391,7 +391,7 @@ def uninstall():
     # Shared HTTP/HTTPS rules and ports published by other containers are retained.
     planfile = core.DATA / 'host-port-plan.json'
     if shutil.which('ufw') and planfile.exists():
-        plan = json.loads(planfile.read_text())
+        plan = json.loads(core.port_plan.read_publication(planfile))
         ports = {int(port) for port, _ in plan['ports']} - {80, 443}
         other = core.command(['docker', 'ps', '-q'], capture=True).split()
         if other:
@@ -453,7 +453,7 @@ def execute(action, args):
         print('Container: ' + state['health'])
         print('Web: ' + state['url'])
         if (core.DATA / 'host-port-plan.json').exists():
-            plan = json.loads((core.DATA / 'host-port-plan.json').read_text())
+            plan = json.loads(core.port_plan.read_publication(core.DATA / 'host-port-plan.json'))
             print('Available ports: Forward ' + str(plan['forward_last']-plan['forward_first']+1-len(plan['unavailable_forward'])) + ' / Data ' + str(plan['data_last']-plan['data_first']+1-len(plan['unavailable_data'])))
         return
     if (PACKAGE / 'BUILD.json').is_file() and (PACKAGE / 'manage').is_file():

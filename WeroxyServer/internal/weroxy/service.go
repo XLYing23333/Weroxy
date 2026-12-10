@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"weroxy/server/internal/listenaddr"
 	"weroxy/server/internal/logging"
 	"weroxy/server/internal/metrics"
 	"weroxy/server/internal/policy"
@@ -52,6 +53,7 @@ type Device struct {
 
 // Forward is one visitor listener and the target sent in OPEN.
 type Forward struct {
+	Sources     policy.SourceList
 	ID          int64
 	DeviceID    int64
 	Device      string
@@ -94,6 +96,9 @@ type Options struct {
 
 // Service is the v2 control listener, the single data listener, and the forward listeners.
 type Service struct {
+	controlListener    net.Listener
+	singleDataListener net.Listener
+
 	devices          []Device
 	forwards         []Forward
 	log              *logging.Logger
@@ -265,11 +270,11 @@ func normalizeForwards(in []Forward) []Forward {
 
 // Start listens on the control address, the data address, and each forward.
 func (s *Service) Start(ctx context.Context, controlAddr, dataAddr string) (string, string, []string, error) {
-	controlLn, err := net.Listen("tcp", controlAddr)
+	controlLn, err := listenaddr.ListenTCP(controlAddr)
 	if err != nil {
 		return "", "", nil, err
 	}
-	dataLn, err := net.Listen("tcp", dataAddr)
+	dataLn, err := listenaddr.ListenTCP(dataAddr)
 	if err != nil {
 		controlLn.Close()
 		return "", "", nil, err
@@ -281,7 +286,7 @@ func (s *Service) Start(ctx context.Context, controlAddr, dataAddr string) (stri
 		if !s.forwards[i].Enabled {
 			continue
 		}
-		ln, listenErr := net.Listen("tcp", s.forwards[i].Listen)
+		ln, listenErr := listenaddr.ListenTCP(s.forwards[i].Listen)
 		if listenErr != nil {
 			controlLn.Close()
 			dataLn.Close()
@@ -290,7 +295,7 @@ func (s *Service) Start(ctx context.Context, controlAddr, dataAddr string) (stri
 			}
 			return "", "", nil, listenErr
 		}
-		s.forwards[i].Listen = ln.Addr().String()
+		s.forwards[i].Listen = listenaddr.Bound(s.forwards[i].Listen, ln.Addr())
 		bound = append(bound, ln.Addr().String())
 		listeners[s.forwards[i].ID] = ln
 	}
@@ -306,6 +311,8 @@ func (s *Service) Start(ctx context.Context, controlAddr, dataAddr string) (stri
 	go s.acceptData(dataLn)
 	s.mu.Lock()
 	s.ctx = ctx
+	s.controlListener = controlLn
+	s.singleDataListener = dataLn
 	for id, ln := range listeners {
 		s.forwardLns[id] = ln
 	}
@@ -324,6 +331,9 @@ func (s *Service) acceptControl(ln net.Listener) {
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
+			if !errors.Is(err, net.ErrClosed) {
+				s.info("listener stopped", map[string]string{"address": ln.Addr().String(), "error": err.Error()})
+			}
 			return
 		}
 		if !s.admit(conn) {
@@ -338,6 +348,9 @@ func (s *Service) acceptData(ln net.Listener) {
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
+			if !errors.Is(err, net.ErrClosed) {
+				s.info("listener stopped", map[string]string{"address": ln.Addr().String(), "error": err.Error()})
+			}
 			s.mu.Lock()
 			if s.ctx != nil && s.ctx.Err() == nil {
 				for _, dp := range s.dataPorts {
@@ -361,6 +374,9 @@ func (s *Service) acceptForward(ln net.Listener, forwardID int64) {
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
+			if !errors.Is(err, net.ErrClosed) {
+				s.info("listener stopped", map[string]string{"address": ln.Addr().String(), "error": err.Error()})
+			}
 			return
 		}
 		s.mu.Lock()
@@ -666,9 +682,6 @@ func (s *Service) serveData(conn net.Conn) {
 	s.releaseUnauth(raw)
 	held = false
 	rule := s.sessionRule(sess)
-	if rule.ConnectSec.Set {
-		_ = conn.SetReadDeadline(time.Now().Add(time.Duration(rule.ConnectSec.Value) * time.Second))
-	}
 	s.mu.Lock()
 	if sess.finished.Load() {
 		s.mu.Unlock()
@@ -791,8 +804,14 @@ func (s *Service) forwardActiveLocked(forward Forward) bool {
 
 func (s *Service) onVisitor(forward Forward, conn net.Conn) {
 	ip := ""
-	if parsed := visitorIP(conn); parsed != nil {
-		ip = parsed.String()
+	peer := visitorIP(conn)
+	if !forward.Sources.Allows(peer) {
+		s.reject(policy.ReasonAllow)
+		conn.Close()
+		return
+	}
+	if peer != nil {
+		ip = peer.String()
 	}
 	s.mu.Lock()
 	active := s.forwardActiveLocked(forward)
@@ -805,11 +824,22 @@ func (s *Service) onVisitor(forward Forward, conn net.Conn) {
 	}
 	deviceName := device.Name
 	s.mu.Unlock()
+	rule := s.rules.Effective(deviceName, deviceName+"|"+forward.Listen)
+	wait := s.ticketTTL
+	if rule.WaitSec.Set {
+		wait = min(wait, time.Duration(rule.WaitSec.Value)*time.Second)
+	}
+	if rule.ConnectSec.Set {
+		wait = min(wait, time.Duration(rule.ConnectSec.Value)*time.Second)
+	}
+	if wait <= 0 || rule.Bandwidth.Set && rule.Bandwidth.Value == 0 {
+		conn.Close()
+		return
+	}
 	var grant *policy.Grant
 	if s.admission != nil {
-		rule := s.rules.Effective(deviceName, deviceName+"|"+forward.Listen)
 		var reason string
-		grant, reason = s.admission.Acquire(visitorIP(conn), deviceName, deviceName+"|"+forward.Listen, rule)
+		grant, reason = s.admission.Acquire(peer, deviceName, deviceName+"|"+forward.Listen, rule)
 		if reason != "" {
 			s.reject(reason)
 			if grant != nil {
@@ -870,7 +900,7 @@ func (s *Service) onVisitor(forward Forward, conn net.Conn) {
 		target:       forward.Target,
 		dataAddr:     dataAddr,
 		ticket:       hex.EncodeToString(ticket[:]),
-		expires:      time.Now().Add(s.ticketTTL),
+		expires:      time.Now().Add(wait),
 		forwardID:    forward.ID,
 		port:         port,
 		grant:        grant,
@@ -898,7 +928,7 @@ func (s *Service) onVisitor(forward Forward, conn net.Conn) {
 	}
 	s.mu.Lock()
 	if !sess.finished.Load() && !sess.ready {
-		sess.timer = time.AfterFunc(s.ticketTTL, func() { s.abandon(sess) })
+		sess.timer = time.AfterFunc(time.Until(sess.expires), func() { s.abandon(sess) })
 	}
 	s.mu.Unlock()
 	body, err := wp.PutStrings(sess.id, sess.target, sess.dataAddr, sess.ticket)
@@ -1270,19 +1300,51 @@ func splice(left, right net.Conn, up, down func(int)) {
 }
 
 func spliceLimited(left, right net.Conn, up, down func(int), rule policy.Rule) {
+	if rule.Bandwidth.Set && rule.Bandwidth.Value == 0 || rule.IdleSec.Set && rule.IdleSec.Value == 0 {
+		return
+	}
+	var progress func()
+	if rule.IdleSec.Set && rule.IdleSec.Value > 0 {
+		idle := time.Duration(rule.IdleSec.Value) * time.Second
+		var activity sync.Mutex
+		last := time.Now()
+		progress = func() {
+			activity.Lock()
+			last = time.Now()
+			activity.Unlock()
+		}
+		done := make(chan struct{})
+		defer close(done)
+		go func() {
+			timer := time.NewTimer(idle)
+			defer timer.Stop()
+			for {
+				select {
+				case <-done:
+					return
+				case <-timer.C:
+					activity.Lock()
+					remaining := idle - time.Since(last)
+					activity.Unlock()
+					if remaining <= 0 {
+						left.Close()
+						right.Close()
+						return
+					}
+					timer.Reset(remaining)
+				}
+			}
+		}()
+	}
 	var wg sync.WaitGroup
 	wg.Add(2)
-	until := time.Time{}
-	if rule.WaitSec.Set {
-		until = time.Now().Add(time.Duration(rule.WaitSec.Value) * time.Second)
-	}
 	copyDir := func(dst, src net.Conn, add func(int)) {
 		defer wg.Done()
 		var srcReader io.Reader = src
 		if rule.Bandwidth.Set && rule.Bandwidth.Value > 0 {
 			srcReader = &paceReader{r: src, bps: rule.Bandwidth.Value}
 		}
-		_, err := io.Copy(countWriter{Writer: dst, add: add}, &deadlineReader{r: srcReader, c: src, idle: rule.IdleSec, until: until})
+		_, err := io.Copy(countWriter{Writer: dst, add: add, progress: progress}, srcReader)
 		closeWrite(dst)
 		if err != nil && !errors.Is(err, io.EOF) {
 			_ = dst.Close()
@@ -1290,66 +1352,40 @@ func spliceLimited(left, right net.Conn, up, down func(int), rule policy.Rule) {
 		}
 	}
 	go copyDir(right, left, down)
-	go copyDir(left, right, up)
+	copyDir(left, right, up)
 	wg.Wait()
 }
 
-type deadlineReader struct {
-	r     io.Reader
-	c     net.Conn
-	idle  policy.Limit
-	until time.Time
-}
-
-func (d *deadlineReader) Read(p []byte) (int, error) {
-	if d.idle.Set && d.idle.Value == 0 {
-		return 0, io.EOF
-	}
-	deadline := time.Time{}
-	if d.idle.Set && d.idle.Value > 0 {
-		deadline = time.Now().Add(time.Duration(d.idle.Value) * time.Second)
-	}
-	if !d.until.IsZero() && (deadline.IsZero() || d.until.Before(deadline)) {
-		deadline = d.until
-	}
-	if !deadline.IsZero() && d.c != nil {
-		_ = d.c.SetReadDeadline(deadline)
-	}
-	return d.r.Read(p)
-}
-
 type paceReader struct {
-	r     io.Reader
-	bps   int
-	start time.Time
-	n     int64
+	r   io.Reader
+	bps int
 }
 
 func (p *paceReader) Read(buf []byte) (int, error) {
-	if p.start.IsZero() {
-		p.start = time.Now()
-	}
+	start := time.Now()
 	if p.bps > 0 && len(buf) > p.bps {
 		buf = buf[:p.bps]
 	}
 	n, err := p.r.Read(buf)
-	p.n += int64(n)
 	if p.bps > 0 && n > 0 {
-		need := time.Duration(p.n) * time.Second / time.Duration(p.bps)
-		if wait := need - time.Since(p.start); wait > 0 {
-			time.Sleep(wait)
-		}
+		// Each read is at most one copy buffer, independent of total stream size.
+		required := time.Duration(n) * time.Second / time.Duration(p.bps)
+		time.Sleep(required - time.Since(start))
 	}
 	return n, err
 }
 
 type countWriter struct {
 	io.Writer
-	add func(int)
+	progress func()
+	add      func(int)
 }
 
 func (c countWriter) Write(p []byte) (int, error) {
 	n, err := c.Writer.Write(p)
+	if n > 0 && c.progress != nil {
+		c.progress()
+	}
 	if n > 0 && c.add != nil {
 		c.add(n)
 	}

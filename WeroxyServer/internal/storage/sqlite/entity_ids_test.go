@@ -116,6 +116,13 @@ func TestProtocolSwitchNeverReusesProtocolEntityIDs(t *testing.T) {
 	if err = db.AddLegacyForward(ctx, "switch", "127.0.0.1:29000", "127.0.0.1:22"); err != nil {
 		t.Fatal(err)
 	}
+	sources, err := readForwardSources("192.0.2.8")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetForwardSources(ctx, "legacy", "switch", "127.0.0.1:29000", sources); err != nil {
+		t.Fatal(err)
+	}
 	var d, f int64
 	db.QueryRow(ctx, `SELECT id FROM legacy_devices`).Scan(&d)
 	db.QueryRow(ctx, `SELECT id FROM legacy_forwards`).Scan(&f)
@@ -124,6 +131,10 @@ func TestProtocolSwitchNeverReusesProtocolEntityIDs(t *testing.T) {
 	}
 	if _, err = db.SwitchProtocol(ctx, "weroxy", "switch", secret); err != nil {
 		t.Fatal(err)
+	}
+	_, forwards, err := db.ListLegacy(ctx)
+	if err != nil || len(forwards) != 1 || len(forwards[0].Sources) != 1 || forwards[0].Sources[0] != sources[0] {
+		t.Fatalf("source list after protocol switch: %v, %v", forwards, err)
 	}
 	var newD, newF int64
 	db.QueryRow(ctx, `SELECT id FROM legacy_devices`).Scan(&newD)
@@ -151,7 +162,7 @@ func TestOldSnapshotUpgradePreservesLiveIDAndRevisionWatermarks(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := old.Exec(`DROP TABLE visitor_checkpoints;DROP TABLE visitor_totals;DROP TABLE entity_id_sequences;DELETE FROM schema_migrations WHERE version>=41`); err != nil {
+	if _, err := old.Exec(`ALTER TABLE legacy_forwards DROP COLUMN source_addresses; ALTER TABLE weroxy_forwards DROP COLUMN source_addresses; DELETE FROM metric_row_budgets WHERE table_name='visitor_totals';DROP TABLE visitor_checkpoints;DROP TABLE visitor_totals;DROP TABLE entity_id_sequences;DELETE FROM schema_migrations WHERE version>=41`); err != nil {
 		t.Fatal(err)
 	}
 	old.Close()

@@ -87,3 +87,27 @@ func TestCurrentTotalsExcludeDeletedEntitiesButKeepDurableHistory(t *testing.T) 
 		t.Fatal("durable history changed")
 	}
 }
+
+func TestRetentionCatchesUpAndKeepsFineHistory(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "history.db"), DefaultQueue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := t.Context()
+	_, err = db.sql.Exec(`UPDATE history_retention SET fine_days=7 WHERE id=1;
+        WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<3600)
+        INSERT INTO metric_batches SELECT printf('%032x',i),'2026-01-01','2026-01-01' FROM n;
+        INSERT INTO metric_batches VALUES('keep','2026-01-10','2026-01-10');
+        INSERT INTO metric_samples VALUES('keep','2026-01-10',1000,0,0,0);`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.PruneMetricHistory(ctx, time.Date(2026, 1, 13, 0, 0, 0, 0, time.UTC)); err != nil {
+		t.Fatal(err)
+	}
+	var batches, samples int
+	if err := db.QueryRow(ctx, `SELECT (SELECT count(*) FROM metric_batches),(SELECT count(*) FROM metric_samples)`).Scan(&batches, &samples); err != nil || batches != 1 || samples != 1 {
+		t.Fatal(batches, samples, err)
+	}
+}

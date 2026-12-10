@@ -69,14 +69,14 @@ func (s *Service) PrepareForwards(ctx context.Context, desired []Forward) (func(
 		ln := current[forward.ID]
 		if ln == nil || !listenaddr.Matches(ln.Addr(), forward.Listen) {
 			var err error
-			ln, err = net.Listen("tcp", forward.Listen)
+			ln, err = listenaddr.ListenTCP(forward.Listen)
 			if err != nil {
 				closeOpened()
 				return nil, nil, fmt.Errorf("prepare legacy listener: %w", err)
 			}
 			opened[forward.ID] = ln
 		}
-		forward.Listen = ln.Addr().String()
+		forward.Listen = listenaddr.Bound(forward.Listen, ln.Addr())
 		next[i] = forward
 	}
 	select {

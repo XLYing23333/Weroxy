@@ -179,29 +179,40 @@ func (l *Logger) ensureLocked() error {
 }
 
 func (l *Logger) prepareLocked(incoming int64) error {
-	if l.file != nil {
-		info, err := l.file.Stat()
-		if err != nil {
-			return err
-		}
-		if info.Size() > 0 && info.Size()+incoming > l.maxFile {
-			if err := l.rotateLocked(); err != nil {
-				return err
-			}
-		}
-	}
-	l.dropExpiredLocked()
-	if err := l.dropOverCountLocked(); err != nil {
-		return err
-	}
-	if err := l.dropOverBudgetLocked(incoming); err != nil {
-		return err
-	}
-	total, err := l.totalLocked()
+	closed, err := l.closedLocked()
 	if err != nil {
 		return err
 	}
-	if total+incoming > l.maxTotal {
+	active, err := l.file.Stat()
+	if err != nil {
+		return err
+	}
+	activeSize := active.Size()
+	if activeSize > 0 && activeSize+incoming > l.maxFile {
+		if err := l.rotateLocked(); err != nil {
+			return err
+		}
+		activeSize = 0
+		closed, err = l.closedLocked()
+		if err != nil {
+			return err
+		}
+	}
+	total := activeSize + incoming
+	for _, file := range closed {
+		total += file.size
+	}
+	cutoff := l.now().Add(-l.retain)
+	for i, file := range closed {
+		if !file.mod.Before(cutoff) && len(closed)-i+1 <= l.maxFiles && total <= l.maxTotal {
+			break
+		}
+		if err := os.Remove(file.path); err != nil {
+			return err
+		}
+		total -= file.size
+	}
+	if total > l.maxTotal {
 		return fmt.Errorf("log budget exhausted")
 	}
 	return nil
@@ -225,58 +236,16 @@ func (l *Logger) rotateLocked() error {
 	return nil
 }
 
-func (l *Logger) dropExpiredLocked() {
-	cutoff := l.now().Add(-l.retain)
-	for _, file := range l.closedLocked() {
-		if file.mod.Before(cutoff) {
-			_ = os.Remove(file.path)
-		}
-	}
-}
-
-func (l *Logger) dropOverCountLocked() error {
-	for {
-		closed := l.closedLocked()
-		if len(closed)+1 <= l.maxFiles {
-			return nil
-		}
-		if err := os.Remove(closed[0].path); err != nil {
-			return err
-		}
-	}
-}
-
-// Cleanup failure ends the write attempt; it must not spin while holding the
-// logger mutex when a rotation cannot be removed (permissions or I/O failure).
-func (l *Logger) dropOverBudgetLocked(incoming int64) error {
-	for {
-		total, err := l.totalLocked()
-		if err != nil {
-			return err
-		}
-		if total+incoming <= l.maxTotal {
-			return nil
-		}
-		closed := l.closedLocked()
-		if len(closed) == 0 {
-			return fmt.Errorf("log budget exhausted")
-		}
-		if err := os.Remove(closed[0].path); err != nil {
-			return err
-		}
-	}
-}
-
 type closedFile struct {
 	path string
 	mod  time.Time
 	size int64
 }
 
-func (l *Logger) closedLocked() []closedFile {
+func (l *Logger) closedLocked() ([]closedFile, error) {
 	entries, err := os.ReadDir(l.dir)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	var out []closedFile
 	for _, entry := range entries {
@@ -285,7 +254,10 @@ func (l *Logger) closedLocked() []closedFile {
 			continue
 		}
 		info, err := entry.Info()
-		if err != nil || !info.Mode().IsRegular() {
+		if err != nil {
+			return nil, err
+		}
+		if !info.Mode().IsRegular() {
 			continue
 		}
 		out = append(out, closedFile{
@@ -295,7 +267,7 @@ func (l *Logger) closedLocked() []closedFile {
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].mod.Before(out[j].mod) })
-	return out
+	return out, nil
 }
 
 func (l *Logger) totalLocked() (int64, error) {
@@ -307,7 +279,11 @@ func (l *Logger) totalLocked() (int64, error) {
 		}
 		total += info.Size()
 	}
-	for _, file := range l.closedLocked() {
+	closed, err := l.closedLocked()
+	if err != nil && !(l.file == nil && os.IsNotExist(err)) {
+		return 0, err
+	}
+	for _, file := range closed {
 		total += file.size
 	}
 	return total, nil

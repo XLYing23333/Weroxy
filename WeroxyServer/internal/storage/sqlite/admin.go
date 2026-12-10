@@ -76,6 +76,15 @@ func (db *DB) Bootstrap(ctx context.Context, hasher auth.PasswordHasher, usernam
 
 // ResetPassword replaces the hash for an existing administrator.
 func (db *DB) ResetPassword(ctx context.Context, hasher auth.PasswordHasher, username string, password []byte) error {
+	return db.setPassword(ctx, hasher, username, nil, password)
+}
+
+// ChangePassword commits only while the verified credential is still current.
+func (db *DB) ChangePassword(ctx context.Context, hasher auth.PasswordHasher, username, verifiedPHC string, password []byte) error {
+	return db.setPassword(ctx, hasher, username, &verifiedPHC, password)
+}
+
+func (db *DB) setPassword(ctx context.Context, hasher auth.PasswordHasher, username string, verifiedPHC *string, password []byte) error {
 	if !auth.ValidUsername(username) {
 		return auth.ErrUsername
 	}
@@ -92,8 +101,8 @@ func (db *DB) ResetPassword(ctx context.Context, hasher auth.PasswordHasher, use
 	err = db.Do(ctx, func(tx *sql.Tx) error {
 		now := time.Now().UTC().Format(time.RFC3339Nano)
 		res, err := tx.ExecContext(ctx,
-			`UPDATE administrators SET password_phc = ?, password_updated_at = ? WHERE username = ?`,
-			phc, now, username,
+			`UPDATE administrators SET password_phc = ?, password_updated_at = ? WHERE username = ? AND (? IS NULL OR password_phc = ?)`,
+			phc, now, username, verifiedPHC, verifiedPHC,
 		)
 		if err != nil {
 			return err
@@ -103,6 +112,9 @@ func (db *DB) ResetPassword(ctx context.Context, hasher auth.PasswordHasher, use
 			return err
 		}
 		if rows == 0 {
+			if verifiedPHC != nil {
+				return ErrSession
+			}
 			missing = true
 			return insertAudit(ctx, tx, "reset_password", "failure", "administrator not found", now)
 		}

@@ -1,6 +1,7 @@
 """Responsive terminal manager; all navigation and results stay in curses."""
 import argparse
 import contextlib
+from concurrent.futures import Future
 import curses
 import io
 import subprocess
@@ -154,14 +155,48 @@ def dialog(screen, title, prompt='', secret=False):
             curses.curs_set(0)
 
 
-def parameters(screen, action, lang='en'):
+class ReleaseCheck:
+    """Share an in-flight read-only lookup if the operator leaves and returns."""
+    def __init__(self):
+        self.pending = None
+
+    def wait(self, screen):
+        import update
+        if self.pending is None or self.pending.done():
+            pending = Future()
+            self.pending = pending
+
+            def lookup():
+                try:
+                    pending.set_result(update.check())
+                except Exception as error:
+                    pending.set_exception(error)
+
+            threading.Thread(target=lookup, name='weroxy-release-check', daemon=True).start()
+        screen.timeout(100)
+        try:
+            while not self.pending.done():
+                screen.erase()
+                put(screen, 1, 2, 'Checking for updates...')
+                put(screen, 3, 2, 'Esc/q: back')
+                screen.refresh()
+                if read_key(screen, timeout=100) in (27, ord('q')):
+                    return None
+            return self.pending.result()
+        finally:
+            screen.timeout(-1)
+
+
+def parameters(screen, action, release_check=None, current=None):
     args = argparse.Namespace(username=None, password=None, lang='en')
     if action == 'update':
         args.update_cancel = threading.Event()
         args.update_installing = threading.Event()
         import update
-        release = update.check()
-        current = console.summary()['version']
+        release = (release_check or ReleaseCheck()).wait(screen)
+        if release is None:
+            return None
+        current = current or console.summary()['version']
         if update.version(release['tag_name']) <= update.version(current):
             args.update_release = release
             return args
@@ -282,7 +317,8 @@ def menu(screen, lang='en', notice=''):
     with contextlib.suppress(curses.error):
         curses.curs_set(0)
     screen.keypad(True)
-    state = console.summary(); selected = 1 if state['installed'] else 0
+    release_check = ReleaseCheck()
+    state = console.summary(); selected = ACTIONS.index('status') if state['installed'] else 0
     while True:
         screen.erase(); height, width = screen.getmaxyx()
         if height < 10 or width < 32:
@@ -302,19 +338,27 @@ def menu(screen, lang='en', notice=''):
             description = notice or DESCRIPTIONS[selected]
             for row, line in enumerate(wrap(description, width-4)[:2], height-4):
                 put(screen, row, 2, line, color(1))
-            put(screen, height-1, 1, 'Up/Down: select   Enter: run   R: refresh   Esc/q: exit')
+            put(screen, height-1, 1, '↑↓/jk select  Enter run  R refresh  Esc/q exit')
         screen.refresh()
         key = read_key(screen)
         if key in (ord('q'), 27):
             return
-        if key in (curses.KEY_UP,curses.KEY_DOWN,curses.KEY_HOME,curses.KEY_END):
+        if key in (curses.KEY_UP, curses.KEY_DOWN, curses.KEY_HOME, curses.KEY_END, ord('j'), ord('k')):
             notice = ''
-            if key == curses.KEY_UP:selected = (selected-1) % len(ACTIONS)
-            elif key == curses.KEY_DOWN:selected = (selected+1) % len(ACTIONS)
-            elif key == curses.KEY_HOME:selected = 0
-            else:selected = len(ACTIONS)-1
+            enabled = [i for i, action in enumerate(ACTIONS) if available(action, state)]
+            if key == curses.KEY_HOME:
+                selected = enabled[0]
+            elif key == curses.KEY_END:
+                selected = enabled[-1]
+            elif key in (curses.KEY_DOWN, ord('j')):
+                selected = next((i for i in enabled if i > selected), enabled[0])
+            else:
+                selected = next((i for i in reversed(enabled) if i < selected), enabled[-1])
         elif key in (ord('r'), ord('R')):
-            state = console.summary(); notice = 'Status refreshed.'
+            state = console.summary()
+            if not available(ACTIONS[selected], state):
+                selected = ACTIONS.index('status') if state['installed'] else 0
+            notice = 'Status refreshed.'
         elif key in (10, 13, curses.KEY_ENTER) and height >= 10 and width >= 32:
             action = ACTIONS[selected]
             if action == 'quit':
@@ -323,7 +367,7 @@ def menu(screen, lang='en', notice=''):
                 notice = 'Already installed: select Start.' if action == 'install' else 'Install the Server first.'
                 continue
             try:
-                args = parameters(screen, action)
+                args = parameters(screen, action, release_check, state['version'])
             except Exception:
                 notice = "Unable to check update. Check network access and try again."
                 continue
@@ -332,7 +376,10 @@ def menu(screen, lang='en', notice=''):
                 notice = ''
             else:
                 notice = 'Cancelled. No changes saved.'
+                continue
             state = console.summary()
+            if not available(ACTIONS[selected], state):
+                selected = ACTIONS.index('status') if state['installed'] else 0
 
 
 def initialize(screen, lang, notice):

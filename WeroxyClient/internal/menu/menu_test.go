@@ -56,7 +56,12 @@ func (s *fakeSystem) Stop(context.Context) error                            { re
 func (s *fakeSystem) Restart(context.Context) error                         { return s.record("restart") }
 func (s *fakeSystem) Installed(context.Context) bool                        { return true }
 func (s *fakeSystem) Remove(context.Context) error                          { return s.record("remove") }
-func (s *fakeSystem) Uninstall(context.Context, string) error               { return s.record("uninstall") }
+func (s *fakeSystem) Uninstall(_ context.Context, _ string, purge bool) error {
+	if purge {
+		return s.record("purge")
+	}
+	return s.record("uninstall")
+}
 
 const key = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
 
@@ -68,7 +73,7 @@ func profile(t *testing.T) string {
 	}
 	return p
 }
-func TestMenuProfileDefaultPortAndPlainKey(t *testing.T) {
+func TestMenuProfileDefaultPortAndMaskedKey(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "client.conf")
 	_ = config.EnsureUserProfile(p)
 	term := &fakeTerminal{keys: []string{"enter", "localhost", "enter", "enter", key, "enter", "q"}}
@@ -80,7 +85,7 @@ func TestMenuProfileDefaultPortAndPlainKey(t *testing.T) {
 	if err != nil || cfg.Server != "localhost:29999" || cfg.Key != key {
 		t.Fatalf("saved: %v", err)
 	}
-	if !strings.Contains(out.String(), key) || !strings.Contains(out.String(), "29999") || strings.Contains(out.String(), "YES") {
+	if strings.Contains(out.String(), key) || !strings.Contains(out.String(), "29999") || strings.Contains(out.String(), "YES") {
 		t.Fatal("wrong form")
 	}
 	if !term.closed {
@@ -124,13 +129,31 @@ func TestAutostartDoesNotChangeRuntime(t *testing.T) {
 func TestUninstallOrderAndFailure(t *testing.T) {
 	sys := &fakeSystem{}
 	_, err := apply(t.Context(), Option{System: sys}, "uninstall")
-	if err != nil || strings.Join(sys.calls, ",") != "stop,disable,uninstall" {
+	if err != nil || strings.Join(sys.calls, ",") != "uninstall" {
 		t.Fatal(sys.calls, err)
 	}
 	sys = &fakeSystem{fail: true}
 	_, err = apply(t.Context(), Option{System: sys}, "uninstall")
 	if err == nil || len(sys.calls) != 1 {
-		t.Fatal("failed stop continued")
+		t.Fatal("failed removal continued")
+	}
+}
+
+func TestUninstallMenuRequiresAChoice(t *testing.T) {
+	for _, tc := range []struct {
+		keys []string
+		want string
+	}{
+		{[]string{"enter", "q"}, ""},
+		{[]string{"down", "enter"}, "uninstall"},
+		{[]string{"down", "down", "enter"}, "purge"},
+	} {
+		sys := &fakeSystem{}
+		terminal := &fakeTerminal{keys: append([]string{"up", "enter"}, tc.keys...)}
+		Run(t.Context(), Option{ConfigPath: profile(t), System: sys, Terminal: terminal, Stdout: io.Discard})
+		if got := strings.Join(sys.calls, ","); got != tc.want {
+			t.Fatalf("keys %v executed %q, want %q", tc.keys, got, tc.want)
+		}
 	}
 }
 func TestStatusIncludesRuntimeAndEnabled(t *testing.T) {
@@ -170,5 +193,73 @@ func TestProfileRepairsCorruptFile(t *testing.T) {
 	backups, _ := filepath.Glob(p + ".repair-*.bak")
 	if len(backups) != 1 {
 		t.Fatal("missing repair backup")
+	}
+}
+
+func TestPackageRemovalPreservesProfilesUntilSuccess(t *testing.T) {
+	userPath, systemPath := profile(t), profile(t)
+	prior := ServiceConfigPath
+	ServiceConfigPath = systemPath
+	t.Cleanup(func() { ServiceConfigPath = prior })
+	bin := t.TempDir()
+	for name, script := range map[string]string{
+		"dpkg-query": "echo 'weroxy-client: /usr/bin/weroxy-client'",
+		"dpkg":       "exit \"$REMOVE_STATUS\"",
+		"sudo":       "exec \"$@\"",
+	} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+script+"\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin)
+	t.Setenv("REMOVE_STATUS", "1")
+	if err := removePackage(t.Context(), userPath, true); err == nil {
+		t.Fatal("accepted failed removal")
+	}
+	t.Setenv("REMOVE_STATUS", "0")
+	if err := removePackage(t.Context(), userPath, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{userPath, systemPath} {
+		if _, err := config.Load(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := removePackage(t.Context(), userPath, true); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{userPath, systemPath} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatal("profile retained after explicit purge", err)
+		}
+	}
+}
+
+func TestExistingKeyHiddenUnlessRevealed(t *testing.T) {
+	for _, reveal := range []bool{false, true} {
+		keys := []string{"enter", "enter", "enter"}
+		if reveal {
+			keys = append(keys, "toggle-secret")
+		}
+		term := &fakeTerminal{keys: append(keys, "enter", "q")}
+		var out bytes.Buffer
+		path := profile(t)
+		Run(t.Context(), Option{ConfigPath: path, System: &fakeSystem{}, Terminal: term, Stdout: &out})
+		cfg, err := config.Load(path)
+		if err != nil || cfg.Key != key || strings.Contains(out.String(), key) != reveal {
+			t.Fatal("key masking or retention failed")
+		}
+	}
+}
+
+func TestRoutineActionReturnsToMenuAndHardeningBackIsSafe(t *testing.T) {
+	sys := &fakeSystem{}
+	var out bytes.Buffer
+	// Stop once, go straight to Status, refresh it, then leave Hardening with Esc.
+	keys := []string{"j", "j", "enter", "j", "enter", "r", "q", "j", "j", "j", "enter", "esc", "q"}
+	called := false
+	Run(t.Context(), Option{ConfigPath: profile(t), System: sys, Terminal: &fakeTerminal{keys: keys}, Stdout: &out, Action: func(string, []string) int { called = true; return 0 }})
+	if called || strings.Join(sys.calls, ",") != "stop" || !strings.Contains(out.String(), "Service status") || !strings.Contains(out.String(), "Inspect risks") {
+		t.Fatal(sys.calls, called)
 	}
 }

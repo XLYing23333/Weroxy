@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"weroxy/server/internal/listenaddr"
 	"weroxy/server/internal/logging"
 	"weroxy/server/internal/metrics"
 	"weroxy/server/internal/policy"
@@ -46,6 +47,7 @@ type Device struct {
 
 // Forward is one visitor listener and the target sent in CONNECT.
 type Forward struct {
+	Sources  policy.SourceList
 	ID       int64
 	DeviceID int64
 	Listen   string
@@ -75,6 +77,7 @@ type Options struct {
 
 // Service is the fixed legacy entry and its forward listeners.
 type Service struct {
+	controlListener  net.Listener
 	beforeMetricOpen func()
 	secret           []byte
 	devices          []Device
@@ -222,7 +225,7 @@ func (s *Service) Start(ctx context.Context, controlAddr string) (string, []stri
 		}
 	}
 	if plainAddr != "" {
-		ln, err := net.Listen("tcp", plainAddr)
+		ln, err := listenaddr.ListenTCP(plainAddr)
 		if err != nil {
 			return "", nil, err
 		}
@@ -231,13 +234,13 @@ func (s *Service) Start(ctx context.Context, controlAddr string) (string, []stri
 	var listeners []net.Listener
 	var bound []string
 	for i := range s.forwards {
-		ln, err := net.Listen("tcp", s.forwards[i].Listen)
+		ln, err := listenaddr.ListenTCP(s.forwards[i].Listen)
 		if err != nil {
 			closeAll(control)
 			closeAll(listeners)
 			return "", nil, err
 		}
-		s.forwards[i].Listen = ln.Addr().String()
+		s.forwards[i].Listen = listenaddr.Bound(s.forwards[i].Listen, ln.Addr())
 		bound = append(bound, ln.Addr().String())
 		listeners = append(listeners, ln)
 	}
@@ -251,6 +254,7 @@ func (s *Service) Start(ctx context.Context, controlAddr string) (string, []stri
 	}
 	s.mu.Lock()
 	s.ctx = ctx
+	s.controlListener = control[0]
 	s.entries = make(map[string]string)
 	if plainAddr != "" {
 		s.entries["legacy"] = control[0].Addr().String()
@@ -270,6 +274,9 @@ func (s *Service) acceptControl(ln net.Listener) {
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
+			if !errors.Is(err, net.ErrClosed) {
+				s.info("listener stopped", map[string]string{"address": ln.Addr().String(), "error": err.Error()})
+			}
 			return
 		}
 		if !s.admit(conn) {
@@ -284,6 +291,9 @@ func (s *Service) acceptForward(ln net.Listener, forwardID int64) {
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
+			if !errors.Is(err, net.ErrClosed) {
+				s.info("listener stopped", map[string]string{"address": ln.Addr().String(), "error": err.Error()})
+			}
 			return
 		}
 		s.mu.Lock()
@@ -294,7 +304,7 @@ func (s *Service) acceptForward(ln net.Listener, forwardID int64) {
 				break
 			}
 		}
-		current := s.listeners[forwardID] == ln && forward.Listen == ln.Addr().String()
+		current := s.listeners[forwardID] == ln && listenaddr.Matches(ln.Addr(), forward.Listen)
 		s.mu.Unlock()
 		if !current {
 			_ = conn.Close()
@@ -474,6 +484,14 @@ func (s *Service) armIdle(conn net.Conn, bound *session) {
 
 func (s *Service) onVisitor(forward Forward, conn net.Conn) {
 	host, _, _ := net.SplitHostPort(conn.RemoteAddr().String())
+	peer := net.ParseIP(host)
+	if !forward.Sources.Allows(peer) {
+		if s.count != nil {
+			s.count.Reject(policy.ReasonAllow)
+		}
+		conn.Close()
+		return
+	}
 	s.mu.Lock()
 	ctrl := s.controls[forward.DeviceID]
 	deviceName := ""
@@ -494,7 +512,7 @@ func (s *Service) onVisitor(forward Forward, conn net.Conn) {
 	if s.admission != nil && s.rules != nil {
 		rule := s.rules.Effective(deviceName, deviceName+"|"+forward.Listen)
 		var reason string
-		grant, reason = s.admission.Acquire(net.ParseIP(host), deviceName, deviceName+"|"+forward.Listen, rule)
+		grant, reason = s.admission.Acquire(peer, deviceName, deviceName+"|"+forward.Listen, rule)
 		if grant == nil {
 			if s.count != nil {
 				s.count.Reject(reason)
@@ -566,7 +584,8 @@ func (s *Service) onVisitor(forward Forward, conn net.Conn) {
 func (s *Service) claim(device Device, conn net.Conn) *control {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.draining.Load() {
+	currentDevice := s.device(device.ID)
+	if s.draining.Load() || currentDevice == nil || currentDevice.Paused || !hmac.Equal(currentDevice.KeyMAC, device.KeyMAC) {
 		return nil
 	}
 	if current := s.controls[device.ID]; current != nil && !current.closed.Load() {
@@ -644,12 +663,13 @@ func (s *Service) bind(uri string, link *side) (*session, error) {
 	if !ok {
 		return nil, errors.New("bind rejected")
 	}
-	device, ok := s.match(key)
+	mac := MAC(s.secret, []byte(key))
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	device, ok := s.matchLocked(mac)
 	if !ok {
 		return nil, errors.New("bind rejected")
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.draining.Load() {
 		return nil, errors.New("bind rejected")
 	}
@@ -815,6 +835,10 @@ func (s *Service) match(clientKey string) (Device, bool) {
 	mac := MAC(s.secret, []byte(clientKey))
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.matchLocked(mac)
+}
+
+func (s *Service) matchLocked(mac []byte) (Device, bool) {
 	for _, device := range s.devices {
 		if !device.Paused && hmac.Equal(mac, device.KeyMAC) {
 			return device, true
@@ -904,5 +928,10 @@ func (s *Service) EntryAddresses() map[string]string {
 func (s *Service) Ready() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return !s.draining.Load() && s.ctx != nil && s.ctx.Err() == nil
+	for _, ln := range s.listeners {
+		if listenaddr.Failed(ln) {
+			return false
+		}
+	}
+	return !listenaddr.Failed(s.controlListener) && !s.draining.Load() && s.ctx != nil && s.ctx.Err() == nil
 }

@@ -42,6 +42,10 @@ const lanPort = computed({
   set: (port: string) => { target.value = joinTarget(splitTarget(target.value).host, port.replace(/\D/g, "")); },
 });
 
+const sourceMode = defineModel<"all" | "allowlist">("sourceMode", { required: true });
+const sourceText = defineModel<string>("sourceText", { required: true });
+const missingSources = computed(() => sourceMode.value === "allowlist" && !sourceText.value.trim());
+
 const emit = defineEmits<{
   preset: [port: number];
   save: [];
@@ -64,7 +68,7 @@ function pickPreset(value: number) {
       <h3>{{ title }}</h3>
       <el-button v-if="editing" native-type="button" @click="emit('create')">{{ labels.create }}</el-button>
     </div>
-    <el-form class="compact-forward" label-position="top" :disabled="busy" @submit.prevent="!busy && emit('save')">
+    <el-form class="compact-forward" label-position="top" :disabled="busy" @submit.prevent="!busy && portValid && !missingSources && emit('save')">
       <el-dialog v-model="presetOpen" :title="labels.preset" width="min(420px, calc(100vw - 24px))" append-to-body>
         <div class="presets">
           <el-button v-for="item in props.presets" :key="item.id" native-type="button" @click.stop="pickPreset(item.port)"><span>{{ item.label }}</span><code>{{ item.port }}</code></el-button>
@@ -85,11 +89,22 @@ function pickPreset(value: number) {
             <el-input v-model="lanPort" inputmode="numeric" maxlength="5" :aria-label="labels.lanAddress + ' port'" class="target-port" />
           </div>
         </el-form-item>
-        <div class="form-actions forward-actions"><el-button native-type="button" @click="presetOpen = true">{{ labels.preset }}</el-button><el-button native-type="submit" type="primary" :loading="busy" :disabled="!portValid">{{ labels.add }}</el-button></div>
+        <div class="form-actions forward-actions"><el-button native-type="button" @click="presetOpen = true">{{ labels.preset }}</el-button><el-button native-type="submit" type="primary" :loading="busy" :disabled="!portValid || missingSources">{{ labels.add }}</el-button></div>
       </div>
       <div class="forward-policy-row"><div class="forward-fields"><slot /></div>
       <p class="forward-port-hint" :class="{ 'is-error': !portValid }">{{ portHint }}</p></div>
 
+      <el-form-item :label="$t('sourceAccess')">
+        <el-radio-group v-model="sourceMode" :aria-label="$t('sourceAccess')">
+          <el-radio value="all">{{ $t('allSources') }}</el-radio>
+          <el-radio value="allowlist">{{ $t('allowlistedSources') }}</el-radio>
+        </el-radio-group>
+      </el-form-item>
+      <el-form-item v-if="sourceMode === 'allowlist'" :label="$t('sourceAddressHint')">
+        <el-input v-model="sourceText" type="textarea" :rows="3" :aria-label="$t('sourceAddressHint')" :placeholder="'203.0.113.8\n2001:db8:1234::/48'" />
+        <small v-if="missingSources">{{ $t('missingSources') }}</small>
+      </el-form-item>
+      <small v-else-if="lanPort === '22'">{{ $t('sshSourceHint') }}</small>
     </el-form>
   </section>
 </template>

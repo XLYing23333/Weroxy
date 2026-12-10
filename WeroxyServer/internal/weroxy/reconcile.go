@@ -163,7 +163,7 @@ func (s *Service) PrepareForwards(ctx context.Context, desired []Forward, assign
 			if !active {
 				continue
 			}
-			ln, err := net.Listen("tcp", addr)
+			ln, err := listenaddr.ListenTCP(addr)
 			if err != nil {
 				closeOpened()
 				if errors.Is(err, syscall.EADDRINUSE) {
@@ -185,14 +185,14 @@ func (s *Service) PrepareForwards(ctx context.Context, desired []Forward, assign
 		ln := oldForward[f.ID]
 		if ln == nil || !listenaddr.Matches(ln.Addr(), f.Listen) {
 			var err error
-			ln, err = net.Listen("tcp", f.Listen)
+			ln, err = listenaddr.ListenTCP(f.Listen)
 			if err != nil {
 				closeOpened()
 				return nil, nil, fmt.Errorf("prepare forward %d: %w", f.ID, err)
 			}
 			openedForward[f.ID] = ln
 		}
-		f.Listen = ln.Addr().String()
+		f.Listen = listenaddr.Bound(f.Listen, ln.Addr())
 		forwardNext[f.ID] = ln
 	}
 	select {

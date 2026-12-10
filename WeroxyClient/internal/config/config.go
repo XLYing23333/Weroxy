@@ -29,6 +29,26 @@ type Config struct {
 
 // Load reads host, key, and port. The file must be mode 0600 because it holds the key.
 func Load(path string) (Config, error) {
+	cfg, err := readProfile(path)
+	if err != nil {
+		return Config{}, err
+	}
+	if cfg.KeyPath != "" {
+		token, err := ReadTokenFile(cfg.KeyPath)
+		if err != nil {
+			return Config{}, fmt.Errorf("Unable to read the separate key file: %w", err)
+		}
+		cfg.Key = hex.EncodeToString(token)
+		clear(token)
+	}
+	if _, err := decodeToken([]byte(cfg.Key)); err != nil {
+		return Config{}, err
+	}
+	return cfg, nil
+}
+
+// readProfile resolves the local key reference without opening the referenced credential.
+func readProfile(path string) (Config, error) {
 	body, err := readSecureFile(path, 1<<20)
 	if err != nil {
 		return Config{}, err
@@ -76,14 +96,8 @@ func Load(path string) (Config, error) {
 		if !filepath.IsAbs(cfg.KeyPath) {
 			cfg.KeyPath = filepath.Join(filepath.Dir(path), cfg.KeyPath)
 		}
-		token, err := ReadTokenFile(cfg.KeyPath)
-		if err != nil {
-			return Config{}, fmt.Errorf("Unable to read the separate key file: %w", err)
-		}
-		cfg.Key = hex.EncodeToString(token)
-		clear(token)
 	}
-	if host == "" || cfg.Key == "" {
+	if host == "" || (cfg.Key == "" && cfg.KeyPath == "") {
 		return Config{}, errors.New("Configuration requires server.host, client.key and server.port")
 	}
 	if port == "" {
@@ -92,9 +106,6 @@ func Load(path string) (Config, error) {
 	cfg.Server = net.JoinHostPort(host, port)
 	if _, err := canonical(cfg.Server); err != nil {
 		return Config{}, fmt.Errorf("Invalid Server address")
-	}
-	if _, err := decodeToken([]byte(cfg.Key)); err != nil {
-		return Config{}, err
 	}
 	return cfg, nil
 }

@@ -65,17 +65,21 @@ func (a *api) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.loginGuard.success(body.Username, r.RemoteAddr)
-	a.issueSession(w, r, body.Username)
+	a.issueSession(w, r, body.Username, hash)
 }
 
-func (a *api) issueSession(w http.ResponseWriter, r *http.Request, username string) {
+func (a *api) issueSession(w http.ResponseWriter, r *http.Request, username, verifiedPHC string) {
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
 		writeError(w, http.StatusInternalServerError, "invalid")
 		return
 	}
 	sum := sha256.Sum256(raw)
-	if err := a.db.CreateAdminSession(r.Context(), username, sum[:], time.Now().Add(24*time.Hour)); err != nil {
+	if err := a.db.CreateAdminSession(r.Context(), username, verifiedPHC, sum[:], time.Now().Add(24*time.Hour)); err != nil {
+		if errors.Is(err, sqlite.ErrSession) {
+			writeError(w, http.StatusUnauthorized, "unauthorized")
+			return
+		}
 		if errors.Is(err, sqlite.ErrSessionCapacity) {
 			w.Header().Set("Retry-After", "60")
 			writeError(w, http.StatusTooManyRequests, "session_capacity")
@@ -112,11 +116,15 @@ func (a *api) password(w http.ResponseWriter, r *http.Request, user string) {
 		writeError(w, http.StatusBadRequest, "current")
 		return
 	}
-	if err := a.db.ResetPassword(r.Context(), a.pass, user, []byte(body.Password)); err != nil {
+	if err := a.db.ChangePassword(r.Context(), a.pass, user, hash, []byte(body.Password)); err != nil {
+		if errors.Is(err, sqlite.ErrSession) {
+			writeError(w, http.StatusUnauthorized, "current")
+			return
+		}
 		writeError(w, http.StatusBadRequest, "password")
 		return
 	}
-	clearCookie(w)
+	clearCookie(w, r)
 	a.writeApply(w, map[string]any{"ok": true}, "ui")
 }
 
@@ -165,7 +173,7 @@ func (a *api) revokeAdminSession(w http.ResponseWriter, r *http.Request, user st
 		return
 	}
 	if current {
-		clearCookie(w)
+		clearCookie(w, r)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "current": current})
 }
@@ -275,11 +283,12 @@ func (a *api) visitors(w http.ResponseWriter, r *http.Request) {
 	local := count.VisitorTotals(protocol, id)
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
-	items, next, e := a.db.VisitorPage(ctx, protocol, id, r.URL.Query().Get("cursor"), limit, count.VisitorRunID(), local, count.DeviceVisitors(protocol, id))
+	items, next, e := a.db.VisitorPage(ctx, protocol, id, r.URL.Query().Get("cursor"), limit, count.VisitorRunID(), local)
 	if e != nil {
 		writeStore(w, e)
 		return
 	}
+	count.FillVisitorActivity(protocol, id, items)
 	writeJSON(w, http.StatusOK, map[string]any{"visitors": items, "next_cursor": next})
 }
 
@@ -398,7 +407,7 @@ func (a *api) deviceList(r *http.Request) ([]map[string]any, error) {
 			}
 
 			forwards = append(forwards, map[string]any{
-				"listen": forward.Listen, "target": forward.Target, "mode": forward.Mode, "up_bytes": actual.UpBytes, "down_bytes": actual.DownBytes,
+				"listen": forward.Listen, "target": forward.Target, "source_addresses": forward.Sources.Entries(), "mode": forward.Mode, "up_bytes": actual.UpBytes, "down_bytes": actual.DownBytes,
 				"data_ports": actual.DataPorts, "publication_status": publishState, "device_reachability": actual.DataReachability,
 				"runtime_known": running, "data_current": actual.DataCurrent, "data_healthy": actual.DataHealthy, "data_draining": actual.DataDraining, "available_max": actual.AvailableMax, "can_grow": actual.CanGrow, "limiting_reasons": actual.Reasons,
 				"min": forward.Min, "preferred": forward.Preferred, "max": forward.Max, "enabled": forward.Enabled, "manual_data_ports": forward.ManualPorts,
@@ -419,7 +428,7 @@ func (a *api) deviceList(r *http.Request) ([]map[string]any, error) {
 		forwards := []map[string]any{}
 		for _, forward := range legacyByDevice[device.ID] {
 			forwards = append(forwards, map[string]any{
-				"listen": forward.Listen, "target": forward.Target, "mode": "legacy", "enabled": true, "up_bytes": legacyLive[forward.ID].UpBytes, "down_bytes": legacyLive[forward.ID].DownBytes,
+				"listen": forward.Listen, "target": forward.Target, "source_addresses": forward.Sources.Entries(), "mode": "legacy", "enabled": true, "up_bytes": legacyLive[forward.ID].UpBytes, "down_bytes": legacyLive[forward.ID].DownBytes,
 			})
 		}
 		list = append(list, map[string]any{
@@ -599,6 +608,11 @@ func (a *api) addForward(w http.ResponseWriter, r *http.Request) {
 		}
 		if body.Protocol != "weroxy" && len(body.ManualPorts) != 0 {
 			return sqlite.ErrPortRange
+		}
+		if body.SourceMode != "" {
+			if err := a.db.SetForwardSources(txCtx, body.Protocol, body.Device, listen, body.sources); err != nil {
+				return err
+			}
 		}
 		action := "forward_add"
 		if body.PreviousListen != "" {
@@ -1204,16 +1218,19 @@ func (a *api) saveSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 type forwardBody struct {
-	PreviousListen string `json:"previous_listen"`
-	Device         string `json:"device"`
-	Protocol       string `json:"protocol"`
-	Listen         string `json:"listen"`
-	Target         string `json:"target"`
-	Mode           string `json:"mode"`
-	Min            int    `json:"min"`
-	Preferred      int    `json:"preferred"`
-	Max            int    `json:"max"`
-	ManualPorts    []int  `json:"manual_data_ports"`
+	SourceMode      string   `json:"source_mode,omitempty"`
+	SourceAddresses []string `json:"source_addresses,omitempty"`
+	sources         policy.SourceList
+	PreviousListen  string `json:"previous_listen"`
+	Device          string `json:"device"`
+	Protocol        string `json:"protocol"`
+	Listen          string `json:"listen"`
+	Target          string `json:"target"`
+	Mode            string `json:"mode"`
+	Min             int    `json:"min"`
+	Preferred       int    `json:"preferred"`
+	Max             int    `json:"max"`
+	ManualPorts     []int  `json:"manual_data_ports"`
 }
 
 func (a *api) readForward(w http.ResponseWriter, r *http.Request) (forwardBody, string, string, bool) {
@@ -1226,6 +1243,14 @@ func (a *api) readForward(w http.ResponseWriter, r *http.Request) (forwardBody, 
 		writeError(w, http.StatusBadRequest, "invalid")
 		return body, "", "", false
 	}
+	sources, sourceErr := policy.ParseSources(body.SourceAddresses)
+	validMode := body.SourceMode == "all" || body.SourceMode == "" || body.SourceMode == "allowlist"
+	if sourceErr != nil || !validMode || (body.SourceMode == "allowlist") != (len(sources) > 0) {
+		writeError(w, http.StatusBadRequest, "invalid_forward_sources")
+		return body, "", "", false
+	}
+	body.sources = sources
+	body.SourceAddresses = sources.Entries()
 	listen, err := canonical(body.Listen)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid")
@@ -1520,7 +1545,7 @@ func (a *api) backupUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	retentionWarning := sqlite.PruneBackupFiles(a.backupDir()) != nil
-	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteLaxMode})
+	clearCookie(w, r)
 	writeJSON(w, http.StatusOK, map[string]any{"status": "saved", "retention_warning": retentionWarning})
 }
 
@@ -1545,7 +1570,7 @@ func (a *api) backupRestore(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "failed")
 		return
 	}
-	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteLaxMode})
+	clearCookie(w, r)
 	writeJSON(w, http.StatusOK, map[string]any{"status": "saved"})
 }
 

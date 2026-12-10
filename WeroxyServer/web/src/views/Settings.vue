@@ -43,6 +43,18 @@ const restoreFile = ref("");
 const restoreConfirm = ref(false);
 const uploadFile = ref<File | null>(null);
 
+type Appearance = Pick<Settings, "locale" | "theme">;
+let savedAppearance: Appearance | undefined;
+
+function showAppearance({locale: language, theme}: Appearance) {
+  if (settings.value) {
+    settings.value.locale = language;
+    settings.value.theme = theme;
+  }
+  locale.value = language;
+  applyTheme(theme);
+}
+
 const loadRequest = new AbortController();
 onUnmounted(() => loadRequest.abort());
 async function load() {
@@ -62,8 +74,8 @@ async function load() {
     min.value = value.defaults.min;
     preferred.value = value.defaults.preferred;
     max.value = value.defaults.max;
-    locale.value = value.locale;
-    applyTheme(value.theme);
+    savedAppearance = {locale: value.locale, theme: value.theme};
+    showAppearance(savedAppearance);
     error.value = "";
   } catch (err) {
     error.value = t(reasonText(err instanceof ApiError ? err.code : "invalid"));
@@ -79,13 +91,13 @@ function saveAppearance() {
   // Serialize saves so an older request cannot become the persisted preference.
   appearanceTask = appearanceTask.then(async () => {
     try {
-      const saved = await api<Pick<Settings, "locale" | "theme">>("/api/v1/settings", {
+      savedAppearance = await api<Appearance>("/api/v1/settings", {
         method: "PUT", body: JSON.stringify(desired),
       });
-      if (version !== appearanceVersion) return;
-      locale.value = saved.locale;
-      applyTheme(saved.theme);
+      if (version === appearanceVersion) showAppearance(savedAppearance);
     } catch (err) {
+      if (version !== appearanceVersion) return;
+      if (savedAppearance) showAppearance(savedAppearance);
       notify({title: t("noticeAppearanceFailed"), message: t(reasonText(err instanceof ApiError ? err.code : "invalid")), tone: "error"});
     }
   });

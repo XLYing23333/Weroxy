@@ -56,11 +56,16 @@ if [ -d /run/systemd/system ]; then systemctl daemon-reload; fi
  for p in (top/'RPMS').rglob('*.rpm'):shutil.copy(p,out/p.name)
  if arch=='amd64':
   pkg=out/f'weroxy-client-{version}-1-x86_64.pkg.tar.zst';work=root/'arch';shutil.copytree(stage,work)
-  (work/'.PKGINFO').write_text(f'pkgname = weroxy-client\npkgbase = weroxy-client\npkgver = {version.replace("-",".")}-1\npkgdesc = Weroxy native TCP tunnel client\nbuilddate = {epoch}\npackager = Weroxy contributors\nsize = {sum(p.stat().st_size for p in stage.rglob("*") if p.is_file())}\narch = x86_64\nlicense = Apache\ndepend = systemd\ndepend = shadow\ndepend = util-linux\n')
   # Pacman executes install functions in a shell; share identical package hooks.
   post=(deploy/'package-postinstall.sh').read_text().split('\n',1)[1].replace('set -eu','')
-  pre=(deploy/'package-preremove.sh').read_text().split('\n',1)[1].replace('set -eu','')
-  (work/'.INSTALL').write_text('post_install() {\n'+post+'\n}\npost_upgrade() { post_install; }\npre_remove() {\n'+pre+'\n}\npost_remove() { [ ! -d /run/systemd/system ] || systemctl daemon-reload; }\n')
+  hooks=work/'usr/share/libalpm/hooks';hooks.mkdir(parents=True)
+  scripts=work/'usr/share/libalpm/scripts';scripts.mkdir(parents=True)
+  remove_script=scripts/'weroxy-client-preremove'
+  shutil.copyfile(deploy/'package-preremove.sh',remove_script)
+  remove_script.chmod(0o755)
+  (hooks/'weroxy-client-remove.hook').write_text('[Trigger]\nOperation = Remove\nType = Package\nTarget = weroxy-client\n\n[Action]\nDescription = Stopping WeroxyClient\nWhen = PreTransaction\nExec = /usr/share/libalpm/scripts/weroxy-client-preremove\nAbortOnFail\n')
+  (work/'.PKGINFO').write_text(f'pkgname = weroxy-client\npkgbase = weroxy-client\npkgver = {version.replace("-",".")}-1\npkgdesc = Weroxy native TCP tunnel client\nbuilddate = {epoch}\npackager = Weroxy contributors\nsize = {sum(p.stat().st_size for p in work.rglob("*") if p.is_file())}\narch = x86_64\nlicense = Apache\ndepend = systemd\ndepend = shadow\ndepend = util-linux\n')
+  (work/'.INSTALL').write_text('post_install() {\n'+post+'\n}\npost_upgrade() { post_install; }\npost_remove() { [ ! -d /run/systemd/system ] || systemctl daemon-reload; }\n')
   tar=root/'arch.tar'
   with tarfile.open(tar,'w',format=tarfile.PAX_FORMAT) as f:
    for p in sorted(work.rglob('*')):

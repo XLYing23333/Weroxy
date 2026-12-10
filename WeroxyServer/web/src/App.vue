@@ -4,6 +4,7 @@ import { useRoute, useRouter } from "vue-router";
 import { useI18n } from "vue-i18n";
 import { api, type Device, type Settings } from "./api";
 import { usePoll } from "./poll";
+import { notify } from "./notice";
 import NoticeHost from "./NoticeHost.vue";
 import { failedPage } from "./router";
 import { refreshTick } from "./refresh";
@@ -67,7 +68,12 @@ onMounted(async () => {
 usePoll(loadNav);
 
 async function logout() {
-  await api("/api/v1/auth/logout", { method: "POST" });
+  try {
+    await api("/api/v1/auth/logout", { method: "POST" });
+  } catch {
+    notify({ tone: "error", title: t("logoutFailed") });
+    return;
+  }
   router.push("/login");
 }
 </script>

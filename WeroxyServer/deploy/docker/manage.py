@@ -405,6 +405,8 @@ def install_publication_timer(systemd=None):
 def restore_file(path, body):
     if body is None:
         path.unlink(missing_ok=True)
+    elif path == DATA / "host-port-plan.json":
+        port_plan.write_publication(path, body)
     else:
         path.write_bytes(body)
 
@@ -596,7 +598,7 @@ def main(argv=None):
             if STATE.exists() and image != saved["image"]:
                 raise RuntimeError("use upgrade to change the deployment image")
             was_running = bool(own_published_ports(image))
-            old = {p: p.read_bytes() if p.exists() else None for p in (PUBLICATION, DATA / "host-port-plan.json")}
+            old = {p: port_plan.read_publication(p) if p.exists() else None for p in (PUBLICATION, DATA / "host-port-plan.json")}
             print("Check entry and pool ports", flush=True)
             publication = prepare_publication(image)
             services = ("weroxy",)
@@ -668,7 +670,7 @@ def main(argv=None):
             required = verify_data(DATA)
             if shutil.disk_usage(ROOT).free < required + 256 * 1024 ** 2:
                 raise RuntimeError("insufficient space for snapshot and reserve")
-            publication_files = {p: p.read_bytes() if p.exists() else None
+            publication_files = {p: port_plan.read_publication(p) if p.exists() else None
                                  for p in (PUBLICATION, DATA / "host-port-plan.json")}
             compose("stop", "weroxy", image=saved["image"])
             # Database migrations can prevent old binaries reading upgraded data.

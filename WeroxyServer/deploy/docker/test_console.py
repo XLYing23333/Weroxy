@@ -229,6 +229,18 @@ class LifecycleTest(unittest.TestCase):
         self.assertNotIn('not-a-real-password',' '.join(command.call_args.args[0]))
         self.assertEqual(command.call_args.kwargs['input'],b'not-a-real-password')
 
+    def test_menu_starts_on_status_and_skips_unavailable_actions(self):
+        for installed, keys, expected in [
+                (True, [10, ord('q')], 'status'),
+                (False, [ord('j'), 10, ord('q')], 'status')]:
+            screen = Mock()
+            screen.getmaxyx.return_value = (24, 80)
+            screen.getch.side_effect = keys
+            state = dict(installed=installed, health='-', version='local', url='http://localhost')
+            with patch('console.summary', return_value=state), patch('tui.operation') as operation:
+                tui.menu(screen)
+            self.assertEqual(operation.call_args.args[1], expected)
+
     def test_no_operation_confirmation(self):
         for action in ['stop', 'restart', 'uninstall']:
             with patch('tui.dialog') as dialog:

@@ -13,6 +13,10 @@ import (
 	"weroxy/server/internal/ports"
 )
 
+// Publication bounds cover both 1024-port pools and the three fixed entries.
+const MaxPublishedPorts = 2*1024 + 3
+const MaxSnapshotBytes = 256 << 10
+
 // FilterDataPool is opt-in for Docker bridge deployments. Unknown or stale
 // publication cannot be treated as an unrestricted pool in this mode.
 func FilterDataPool(dataDir string, pool ports.Pool) (ports.Pool, error) {
@@ -43,7 +47,7 @@ func FilterDataPool(dataDir string, pool ports.Pool) (ports.Pool, error) {
 	}
 	path := filepath.Join(dataDir, "deployment-publication.json")
 	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Size() < 1 || info.Size() > 64<<10 {
+	if err != nil || !info.Mode().IsRegular() || info.Size() < 1 || info.Size() > MaxSnapshotBytes {
 		return pool, errors.New("publication_unverified")
 	}
 	file, err := os.Open(path)
@@ -55,10 +59,10 @@ func FilterDataPool(dataDir string, pool ports.Pool) (ports.Pool, error) {
 	if err != nil || !os.SameFile(info, opened) {
 		return pool, errors.New("publication_unverified")
 	}
-	decoder := json.NewDecoder(io.LimitReader(file, (64<<10)+1))
+	decoder := json.NewDecoder(io.LimitReader(file, MaxSnapshotBytes+1))
 	decoder.DisallowUnknownFields()
 	var extra any
-	if decoder.Decode(&snapshot) != nil || !errors.Is(decoder.Decode(&extra), io.EOF) || len(snapshot.Ports) > 1024 {
+	if decoder.Decode(&snapshot) != nil || !errors.Is(decoder.Decode(&extra), io.EOF) || len(snapshot.Ports) > MaxPublishedPorts {
 		return pool, errors.New("publication_unverified")
 	}
 	hostname, err := os.Hostname()

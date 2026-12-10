@@ -32,6 +32,9 @@ func (db *DB) SaveVisitorTotals(ctx context.Context, items []metrics.VisitorTota
 			if v.Version <= version {
 				continue
 			}
+			if version < v.FirstVersion {
+				count, bytes = 0, 0
+			}
 			if v.Connections < count || v.Bytes < bytes {
 				return ErrConnectionPage
 			}
@@ -39,7 +42,7 @@ func (db *DB) SaveVisitorTotals(ctx context.Context, items []metrics.VisitorTota
 			if e != nil {
 				return e
 			}
-			_, e = tx.ExecContext(ctx, `INSERT INTO visitor_checkpoints VALUES(?,?,?,?,?,?,?) ON CONFLICT(run_id,protocol,device_id,source_ip) DO UPDATE SET connections=excluded.connections,bytes=excluded.bytes,version=excluded.version`, v.RunID, v.Protocol, v.DeviceID, v.IP, v.Connections, v.Bytes, v.Version)
+			_, e = tx.ExecContext(ctx, `INSERT INTO visitor_checkpoints VALUES(?,?,?,?,?,?,?) ON CONFLICT(protocol,device_id,source_ip) DO UPDATE SET run_id=excluded.run_id,connections=excluded.connections,bytes=excluded.bytes,version=excluded.version`, v.RunID, v.Protocol, v.DeviceID, v.IP, v.Connections, v.Bytes, v.Version)
 			if e != nil {
 				return e
 			}
@@ -50,7 +53,7 @@ func (db *DB) SaveVisitorTotals(ctx context.Context, items []metrics.VisitorTota
 
 // VisitorPage merges a pre-query memory snapshot with persisted checkpoints.
 // Cursor order is the canonical IP text, not an unstable last-activity timestamp.
-func (db *DB) VisitorPage(ctx context.Context, protocol string, id int64, cursor string, limit int, run string, local []metrics.VisitorTotal, active []metrics.Visitor) ([]metrics.Visitor, string, error) {
+func (db *DB) VisitorPage(ctx context.Context, protocol string, id int64, cursor string, limit int, run string, local []metrics.VisitorTotal) ([]metrics.Visitor, string, error) {
 	if limit < 1 || limit > 100 || len(cursor) > 45 {
 		return nil, "", ErrConnectionPage
 	}
@@ -92,6 +95,9 @@ func (db *DB) VisitorPage(ctx context.Context, protocol string, id int64, cursor
 			keys = append(keys, v.IP)
 		}
 		if v.Version >= s.version {
+			if s.version < v.FirstVersion {
+				s.count, s.bytes = 0, 0
+			}
 			s.hidden = v.Hidden
 			s.item.OS = v.OS
 			if v.Connections > s.count {
@@ -103,12 +109,6 @@ func (db *DB) VisitorPage(ctx context.Context, protocol string, id int64, cursor
 			if v.Last > s.item.Last {
 				s.item.Last = v.Last
 			}
-		}
-	}
-	for _, v := range active {
-		if s := table[v.IP]; s != nil {
-			s.item.ActiveConnections = v.ActiveConnections
-			s.item.Active = v.ActiveConnections > 0
 		}
 	}
 	sort.Strings(keys)
@@ -136,4 +136,23 @@ func (db *DB) HideVisitors(ctx context.Context, protocol string, id int64, ips [
 		}
 		return nil
 	})
+}
+
+// PruneVisitorCheckpoints removes obsolete retry state while preserving visitor totals.
+func (db *DB) PruneVisitorCheckpoints(ctx context.Context, run string) (bool, error) {
+	var more bool
+	err := db.DoLow(ctx, func(tx *sql.Tx) error {
+		result, err := tx.ExecContext(ctx, `DELETE FROM visitor_checkpoints WHERE rowid IN
+            (SELECT rowid FROM visitor_checkpoints WHERE run_id <> ? LIMIT 512)`, run)
+		if err != nil {
+			return err
+		}
+		n, err := result.RowsAffected()
+		more = n == 512
+		return err
+	})
+	if err != nil {
+		return false, err
+	}
+	return more, nil
 }

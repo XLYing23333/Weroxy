@@ -112,3 +112,55 @@ func TestPurgeBrokenProfileRemovesOwnCredentialsOnly(t *testing.T) {
 		t.Fatal("other profile removed")
 	}
 }
+
+func TestPurgePreservesSiblingProfileAndKey(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "weroxy_client")
+	first, second := filepath.Join(dir, "client.conf"), filepath.Join(dir, "other.conf")
+	key := "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+	for _, path := range []string{first, second} {
+		if err := Save(path, "127.0.0.1", key, "29999"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg, err := Load(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Purge(first); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(cfg.KeyPath); !os.IsNotExist(err) {
+		t.Fatal("removed profile's generated key remains")
+	}
+	if _, err := Load(second); err != nil {
+		t.Fatal("sibling profile is unusable", err)
+	}
+}
+
+func TestPurgeFixedServiceKeyWithOtherFiles(t *testing.T) {
+	for _, shared := range []bool{false, true} {
+		dir := t.TempDir()
+		p := filepath.Join(dir, "client.conf")
+		key := filepath.Join(dir, "client.key")
+		body := []byte("server.host=localhost\nserver.port=29999\nclient.key_file=client.key\n")
+		for name, data := range map[string][]byte{p: body, key: []byte("00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"), filepath.Join(dir, "notes.txt"): []byte("keep")} {
+			if err := os.WriteFile(name, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if shared {
+			if err := os.WriteFile(filepath.Join(dir, "other.conf"), body, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := Purge(p); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(key); (shared && err != nil) || (!shared && !os.IsNotExist(err)) {
+			t.Fatal("key ownership", shared, err)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "notes.txt")); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

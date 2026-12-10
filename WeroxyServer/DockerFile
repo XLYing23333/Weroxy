@@ -6,9 +6,9 @@ COPY web/ ./
 COPY THIRD_PARTY_NOTICES /src/THIRD_PARTY_NOTICES
 RUN npm run build
 
-FROM golang:1.27.1-bookworm AS build
+FROM golang:1.27.4-bookworm AS build
 WORKDIR /src
-ARG VERSION=0.5.1
+ARG VERSION=0.5.2
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .

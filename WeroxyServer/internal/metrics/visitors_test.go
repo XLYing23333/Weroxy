@@ -7,12 +7,12 @@ func TestDeleteOfflineVisitorsPreservesDetailsAndTotals(t *testing.T) {
 	c.Open(Weroxy, "one", 1, 1)
 	c.Annotate(Weroxy, "one", "device", "127.0.0.1", "")
 	c.Add(Weroxy, "one", Up, 100)
-	deleted, busy := c.DeleteVisitors(Weroxy, 1, []string{"127.0.0.1"})
+	deleted, busy, _ := c.DeleteVisitors(Weroxy, 1, []string{"127.0.0.1"})
 	if len(deleted) != 0 || len(busy) != 1 {
 		t.Fatal("deleted active visitor")
 	}
 	c.Close(Weroxy, "one")
-	deleted, busy = c.DeleteVisitors(Weroxy, 1, []string{"127.0.0.1"})
+	deleted, busy, _ = c.DeleteVisitors(Weroxy, 1, []string{"127.0.0.1"})
 	if len(deleted) != 1 || len(busy) != 0 || len(c.DeviceVisitors(Weroxy, 1)) != 0 {
 		t.Fatal("offline visitor retained")
 	}
@@ -40,7 +40,7 @@ func TestBatchVisitorDeleteKeepsActivePeerAndAccounting(t *testing.T) {
 	c.Annotate(Weroxy, "closed", "box", "192.0.2.2", "")
 	c.Add(Weroxy, "closed", Up, 42)
 	c.Close(Weroxy, "closed")
-	deleted, busy := c.DeleteVisitors(Weroxy, 1, []string{"192.0.2.1", "192.0.2.2"})
+	deleted, busy, _ := c.DeleteVisitors(Weroxy, 1, []string{"192.0.2.1", "192.0.2.2"})
 	if len(deleted) != 1 || deleted[0] != "192.0.2.2" || len(busy) != 1 || busy[0] != "192.0.2.1" {
 		t.Fatalf("partial result: %v %v", deleted, busy)
 	}
@@ -50,5 +50,43 @@ func TestBatchVisitorDeleteKeepsActivePeerAndAccounting(t *testing.T) {
 	}
 	if c.Snapshot().GlobalUp != 42 || c.Snapshot().ForwardUp[2] != 42 {
 		t.Fatal("deletion changed traffic accounting")
+	}
+}
+
+func TestVisitorCapacityEvictsOnlyDurableEntries(t *testing.T) {
+	c := New()
+	for n := 0; n < maxVisitorTotals; n++ {
+		k := visitorKey{Weroxy, int64(n + 1), "192.0.2.1"}
+		c.markVisitorLocked(k, c.visitorLocked(k))
+	}
+	batch := c.DrainVisitorTotals(1)
+	want := visitorKey{Legacy, 1, "192.0.2.2"}
+	if c.visitorLocked(want) != nil {
+		t.Fatal("evicted a pending write")
+	}
+	c.AckVisitorTotals(batch)
+	v := c.visitorLocked(want)
+	if v == nil || v.FirstVersion <= batch[0].Version || len(c.visitors) != maxVisitorTotals {
+		t.Fatal("durable slot not reused")
+	}
+}
+
+func TestPagedVisitorActivityTracksCloseAndReannotation(t *testing.T) {
+	c := New()
+	for _, id := range []string{"1", "2"} {
+		c.Open(Weroxy, id, 1, 1)
+		c.Annotate(Weroxy, id, "device", "192.0.2.1", "")
+	}
+	c.Annotate(Weroxy, "1", "device", "192.0.2.2", "")
+	c.Close(Weroxy, "2")
+	c.Close(Weroxy, "2")
+	page := []Visitor{{IP: "192.0.2.1"}, {IP: "192.0.2.2"}}
+	c.FillVisitorActivity(Weroxy, 1, page)
+	if page[0].Active || !page[1].Active || page[1].ActiveConnections != 1 {
+		t.Fatal(page)
+	}
+	c.Close(Weroxy, "1")
+	if len(c.activeVisitors) != 0 {
+		t.Fatal("retained inactive identities")
 	}
 }

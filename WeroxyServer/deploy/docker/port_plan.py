@@ -1,4 +1,5 @@
 """Bounded host-side publication plan for the Docker deployment manager."""
+import contextlib
 import datetime
 import ipaddress
 import json
@@ -7,7 +8,54 @@ import pathlib
 import socket
 import shutil
 import sqlite3
+import secrets
+import stat
 import subprocess
+
+
+MAX_PUBLISHED_PORTS = 2 * 1024 + 3
+MAX_SNAPSHOT_BYTES = 256 * 1024
+
+
+def read_publication(path):
+    """Open an ordinary host snapshot without following a container-owned link."""
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(path, flags), 'rb') as source:
+        if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+            raise RuntimeError("ordinary publication file required")
+        data = source.read(MAX_SNAPSHOT_BYTES + 1)
+        if len(data) > MAX_SNAPSHOT_BYTES:
+            raise RuntimeError("publication file exceeds size limit")
+        return data
+
+
+def write_publication(path, data):
+    """Replace the directory entry; all writes and permission changes use the open file."""
+    flags = os.O_DIRECTORY | os.O_NOFOLLOW
+    directory = os.open(path.parent, flags)
+    # The data volume can be a separate filesystem. Stage on that volume,
+    # inside a private directory, and pin both directories through the rename.
+    stage = '.publication-' + secrets.token_hex(16)
+    with contextlib.ExitStack() as cleanup:
+        cleanup.callback(os.close, directory)
+        os.mkdir(stage, 0o700, dir_fd=directory)
+        cleanup.callback(os.rmdir, stage, dir_fd=directory)
+        private = os.open(stage, flags, dir_fd=directory)
+        cleanup.callback(os.close, private)
+        info = os.fstat(private)
+        if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
+            raise RuntimeError("unsafe publication staging directory")
+        fd = os.open('snapshot', os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=private)
+        try:
+            with os.fdopen(fd, 'wb') as output:
+                output.write(data)
+                output.flush()
+                os.fchmod(output.fileno(), 0o644)
+                os.fsync(output.fileno())
+            os.replace('snapshot', path.name, src_dir_fd=private, dst_dir_fd=directory)
+        finally:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink('snapshot', dir_fd=private)
 
 
 def configured_pool(dbfile):
@@ -64,7 +112,7 @@ def preserved_plan(dbfile, publication):
         raise RuntimeError('Invalid preserved host')
     ipaddress.ip_address(host)
     pairs = publication['ports']
-    if not isinstance(pairs,list) or not 3 <= len(pairs) <= 2051:
+    if not isinstance(pairs,list) or not 3 <= len(pairs) <= MAX_PUBLISHED_PORTS:
         raise RuntimeError('Invalid preserved publication')
     if any(not isinstance(pair,(list,tuple)) or len(pair)!=2 for pair in pairs):
         raise RuntimeError('Invalid preserved port pair')
@@ -89,7 +137,7 @@ def write_plan(value, data_dir, compose_file):
     host=value["host_ip"]
     entries=[f"{host}:{external}:{internal}" for external,internal in value["ports"]]
     compose_file.write_text(json.dumps({"services":{"weroxy":{"ports":entries}}},indent=2)+"\n")
-    (data_dir/"host-port-plan.json").write_text(json.dumps(value,separators=(",",":"))+"\n")
+    write_publication(data_dir / "host-port-plan.json", (json.dumps(value, separators=(",", ":")) + "\n").encode())
 
 
 def spans(ports):
@@ -136,7 +184,7 @@ def open_firewall(value):
 
 def verify_ingress(value, data_dir):
     """Check Docker's live bindings and exercise each active host TCP entry."""
-    snapshot = json.loads((data_dir / "deployment-publication.json").read_text())
+    snapshot = json.loads(read_publication(data_dir / "deployment-publication.json"))
     published = {(int(row["host_port"]), int(row["container_port"]), row["host_ip"])
                  for row in snapshot["ports"]}
     host = value["host_ip"]
@@ -145,9 +193,8 @@ def verify_ingress(value, data_dir):
             raise RuntimeError(f"Container ingress mapping missing for TCP {outside}")
     active = {outside for outside, inside in value["ports"] if inside in (4900, 29999, 9415)}
     with sqlite3.connect(f"file:{data_dir / 'weroxy.db'}?mode=ro", uri=True, timeout=5) as db:
-        for table in ("legacy_forwards", "weroxy_forwards"):
-            for (listen,) in db.execute(f"SELECT listen FROM {table}"):
-                active.add(int(listen.rsplit(":", 1)[1]))
+        for (listen,) in db.execute("SELECT listen FROM legacy_forwards UNION ALL SELECT listen FROM weroxy_forwards WHERE enabled=1"):
+            active.add(int(listen.rsplit(":", 1)[1]))
         for (port,) in db.execute("SELECT DISTINCT port FROM data_assignments WHERE state='serving'"):
             active.add(int(port))
     dial_host = "127.0.0.1" if host == "0.0.0.0" else host

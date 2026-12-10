@@ -139,3 +139,29 @@ func TestReleasedGrantsDoNotRetainChurnedIdentities(t *testing.T) {
 		t.Fatal("released grants retained")
 	}
 }
+
+func TestPendingCapacityUsesEachScope(t *testing.T) {
+	a := NewAdmission(8)
+	global := Rule{MaxPending: Limit{Set: true, Value: 2}}
+	first, _ := a.Acquire(net.ParseIP("192.0.2.1"), "A", "A/1", Effective(global, Rule{}, Rule{}))
+	if first == nil {
+		t.Fatal("first grant rejected")
+	}
+	defer first.Release()
+	rule := Effective(global, Rule{}, Rule{MaxPending: Limit{Set: true, Value: 1}})
+	second, reason := a.Acquire(net.ParseIP("192.0.2.2"), "B", "B/1", rule)
+	if second == nil {
+		t.Fatal("empty forward rejected", reason)
+	}
+	defer second.Release()
+	if g, reason := a.Acquire(net.ParseIP("192.0.2.3"), "C", "C/1", rule); g != nil || reason != ReasonPending {
+		t.Fatal("global budget was exceeded")
+	}
+	first.Release()
+	if g, reason := a.Acquire(net.ParseIP("192.0.2.4"), "B", "B/1", rule); g != nil || reason != ReasonPending {
+		t.Fatal("forward budget was exceeded")
+	}
+	if g, _ := a.Acquire(net.ParseIP("192.0.2.1"), "A", "A/1", Rule{Bandwidth: Limit{Set: true, Value: 0}}); g != nil {
+		t.Fatal("zero bandwidth admitted")
+	}
+}

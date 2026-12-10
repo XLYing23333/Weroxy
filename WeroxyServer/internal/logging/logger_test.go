@@ -159,3 +159,35 @@ func TestDiagnosticFloodIsBoundedAndRecovers(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestRotationRequiresReadableDirectory(t *testing.T) {
+	dir := t.TempDir()
+	var notices strings.Builder
+	log := New(Options{Dir: dir, MaxFile: 100, MaxFiles: 2, MaxTotal: 200, Err: &notices})
+	defer log.Close()
+	log.Info("initial", nil)
+	if err := os.Chmod(dir, 0300); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(dir, 0700)
+	if _, err := os.ReadDir(dir); err == nil {
+		t.Skip("process can read a mode-0300 directory")
+	}
+	for i := 0; i < 8; i++ {
+		log.Info("event", nil)
+	}
+	if log.BudgetStatus().FailureReason == "" || strings.Count(notices.String(), "degraded") != 1 {
+		t.Fatal("missing accounting failure")
+	}
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	files, err := os.ReadDir(dir)
+	if err != nil || len(files) != 1 {
+		t.Fatalf("unexpected rotations: %v %v", files, err)
+	}
+	log.Info("recovered", nil)
+	if status := log.BudgetStatus(); status.FailureReason != "" || status.UsedBytes > 200 {
+		t.Fatal(status)
+	}
+}

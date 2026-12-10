@@ -7,6 +7,7 @@ import (
 	"errors"
 	"time"
 
+	"weroxy/server/internal/policy"
 	"weroxy/server/internal/ports"
 )
 
@@ -37,6 +38,7 @@ type WeroxyDevice struct {
 
 // WeroxyForward is one visitor listener and its target.
 type WeroxyForward struct {
+	Sources     policy.SourceList
 	ID          int64
 	DeviceID    int64
 	Listen      string
@@ -325,7 +327,7 @@ func (db *DB) ListWeroxy(ctx context.Context) ([]WeroxyDevice, []WeroxyForward, 
 		return nil, nil, err
 	}
 	forwardRows, err := db.QueryRows(ctx, `
-		SELECT f.id, f.device_id, f.listen, f.target, f.sharing_mode, f.min_ports, f.preferred_ports, f.max_ports, f.enabled, f.use_reserved, d.max_data_ports, d.name, f.manual_data_ports
+		SELECT f.id, f.device_id, f.listen, f.target, f.sharing_mode, f.min_ports, f.preferred_ports, f.max_ports, f.enabled, f.use_reserved, d.max_data_ports, d.name, f.manual_data_ports, f.source_addresses
 		FROM weroxy_forwards f JOIN weroxy_devices d ON d.id = f.device_id
 		ORDER BY f.id`)
 	if err != nil {
@@ -338,7 +340,8 @@ func (db *DB) ListWeroxy(ctx context.Context) ([]WeroxyDevice, []WeroxyForward, 
 		var manual string
 		var enabled, reserved int
 		var deviceMax sql.NullInt64
-		if err := forwardRows.Scan(&item.ID, &item.DeviceID, &item.Listen, &item.Target, &item.Mode, &item.Min, &item.Preferred, &item.Max, &enabled, &reserved, &deviceMax, &item.Device, &manual); err != nil {
+		var rawSources string
+		if err := forwardRows.Scan(&item.ID, &item.DeviceID, &item.Listen, &item.Target, &item.Mode, &item.Min, &item.Preferred, &item.Max, &enabled, &reserved, &deviceMax, &item.Device, &manual, &rawSources); err != nil {
 			return nil, nil, err
 		}
 		if err := json.Unmarshal([]byte(manual), &item.ManualPorts); err != nil {
@@ -348,6 +351,10 @@ func (db *DB) ListWeroxy(ctx context.Context) ([]WeroxyDevice, []WeroxyForward, 
 		item.UseReserved = reserved != 0
 		if deviceMax.Valid {
 			item.DeviceMax = int(deviceMax.Int64)
+		}
+		item.Sources, err = readForwardSources(rawSources)
+		if err != nil {
+			return nil, nil, err
 		}
 		forwards = append(forwards, item)
 	}

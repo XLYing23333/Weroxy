@@ -89,3 +89,74 @@ class PreservedPublicationTest(unittest.TestCase):
         for extra in [[[14900,40000]],[[50000,50000]],[[40000,40001]],[[40000]]]:
             with self.subTest(extra=extra),patch('port_plan.configured_pool',return_value=(40000,40002,40100,40102,'0.0.0.0')):
                 with self.assertRaises(RuntimeError):port_plan.preserved_plan(pathlib.Path('unused'),{'host_ip':'127.0.0.1','ports':base+extra})
+
+
+class SnapshotPublicationTest(unittest.TestCase):
+    def test_atomic_publication_preserves_old_inode_and_cleans_failed_write(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            path = root / 'host-port-plan.json'
+            path.write_bytes(b'previous')
+            previous = path.open('rb')
+            self.addCleanup(previous.close)
+            port_plan.write_publication(path, b'updated')
+            self.assertEqual(previous.read(), b'previous')
+            self.assertEqual(path.read_bytes(), b'updated')
+            self.assertEqual(path.stat().st_mode & 0o777, 0o644)
+            for call in ('fsync', 'fchmod', 'replace'):
+                with self.subTest(call=call), patch('port_plan.os.' + call, side_effect=OSError):
+                    with self.assertRaises(OSError):
+                        port_plan.write_publication(path, b'incomplete')
+                    self.assertEqual(path.read_bytes(), b'updated')
+                    self.assertEqual(list(root.iterdir()), [path])
+
+    def test_refresh_accepts_two_full_pools(self):
+        import json
+        import runpy
+        import sys
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            pools = list(range(31000, 32024)) + list(range(33000, 34024))
+            ports = [4900, 9415, 29999] + pools
+            metadata = {f'{p}/tcp': [{'HostIp': '0.0.0.0', 'HostPort': str(p)}] for p in ports}
+            inspect = json.dumps([{'Id': 'container', 'NetworkSettings': {'Ports': metadata}}])
+            with patch.object(sys, 'argv', ['refresh', '--container', 'container', '--data-dir', directory]), patch('subprocess.check_output', return_value=inspect):
+                runpy.run_path(str(pathlib.Path(port_plan.__file__).with_name('refresh-publication.py')))
+            body = port_plan.read_publication(root / 'deployment-publication.json')
+            self.assertEqual(len(json.loads(body)['ports']), 2051)
+
+    def test_ingress_probes_enabled_and_legacy_forwards(self):
+        import json
+        from unittest.mock import MagicMock
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            ports = [4900, 9415, 29999, 31000, 31002, 31100]
+            with sqlite3.connect(root / 'weroxy.db') as db:
+                db.executescript("""
+                    CREATE TABLE weroxy_forwards(listen,enabled);
+                    CREATE TABLE legacy_forwards(listen);
+                    CREATE TABLE data_assignments(port,state);
+                    INSERT INTO weroxy_forwards VALUES('0.0.0.0:31000',1),('0.0.0.0:31001',0);
+                    INSERT INTO legacy_forwards VALUES('0.0.0.0:31002');
+                    INSERT INTO data_assignments VALUES(31100,'serving');
+                """)
+            plan = {'host_ip':'127.0.0.1', 'ports':[(p,p) for p in ports]}
+            actual = [{'host_ip':plan['host_ip'], 'host_port':p, 'container_port':p} for p in ports]
+            (root / 'deployment-publication.json').write_text(json.dumps({'ports':actual}))
+            with patch('port_plan.socket.create_connection', return_value=MagicMock()) as connect:
+                port_plan.verify_ingress(plan, root)
+            self.assertEqual({c.args[0][1] for c in connect.call_args_list}, set(ports))
+
+    def test_publication_only_replaces_the_named_entry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            original = root / 'previous'
+            original.write_bytes(b'keep')
+            path = root / 'host-port-plan.json'
+            path.symlink_to(original)
+            with self.assertRaises(OSError):
+                port_plan.read_publication(path)
+            port_plan.write_publication(path, b'new')
+            self.assertFalse(path.is_symlink())
+            self.assertEqual(original.read_bytes(), b'keep')
+            self.assertEqual(port_plan.read_publication(path), b'new')

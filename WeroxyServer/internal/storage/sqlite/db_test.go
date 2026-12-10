@@ -41,7 +41,7 @@ func TestMigrationPragmasAndBootstrap(t *testing.T) {
 	if err := db.QueryRow(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&count); err != nil {
 		t.Fatal(err)
 	}
-	if count != 42 {
+	if count != 44 {
 		t.Fatalf("migrations=%d", count)
 	}
 	var applied string
@@ -266,12 +266,16 @@ func waitUntil(t *testing.T, ready func() bool) {
 func TestResetPasswordRevokesExistingSessions(t *testing.T) {
 	db := openTemp(t, DefaultQueue)
 	ctx := context.Background()
-	hasher := &stubHasher{}
+	hasher := auth.NewArgon()
 	if err := db.Bootstrap(ctx, hasher, "admin", []byte("correct-horse-1")); err != nil {
 		t.Fatal(err)
 	}
+	phc, err := db.PasswordPHC(ctx, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
 	digest := make([]byte, 32)
-	if err := db.CreateAdminSession(ctx, "admin", digest, time.Now().Add(time.Hour)); err != nil {
+	if err := db.CreateAdminSession(ctx, "admin", phc, digest, time.Now().Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.AdminBySession(ctx, digest); err != nil {
@@ -279,6 +283,22 @@ func TestResetPasswordRevokesExistingSessions(t *testing.T) {
 	}
 	if err := db.ResetPassword(ctx, hasher, "admin", []byte("correct-horse-2")); err != nil {
 		t.Fatal(err)
+	}
+	if err := db.ChangePassword(ctx, hasher, "admin", phc, []byte("stale-password")); !errors.Is(err, ErrSession) {
+		t.Fatal("stale change accepted", err)
+	}
+	current, err := db.PasswordPHC(ctx, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := hasher.Verify([]byte("correct-horse-2"), current); err != nil || !ok {
+		t.Fatal("reset was overwritten", err)
+	}
+	if err := db.ChangePassword(ctx, hasher, "admin", current, []byte("valid-password")); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.CreateAdminSession(ctx, "admin", phc, make([]byte, 32), time.Now().Add(time.Hour)); !errors.Is(err, ErrSession) {
+		t.Fatal("stale password verifier could issue a session", err)
 	}
 	if _, err := db.AdminBySession(ctx, digest); !errors.Is(err, ErrSession) {
 		t.Fatalf("old session survived password reset: %v", err)

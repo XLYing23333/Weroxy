@@ -2,7 +2,6 @@ package webui
 
 import (
 	"context"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -78,7 +77,7 @@ func TestWebInitializationOnce(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	addr, err := Start(ctx, Options{Addr: "127.0.0.1:0", DB: db, DataDir: dir, SetupOutput: io.Discard})
+	addr, err := Start(ctx, Options{Addr: "127.0.0.1:0", DB: db, DataDir: dir})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -7,10 +7,9 @@ server container does not receive the Docker socket or any host privileges.
 import argparse
 import datetime
 import json
-import os
 import pathlib
 import subprocess
-import tempfile
+import port_plan
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--container", required=True, help="Docker container name or ID")
@@ -33,7 +32,7 @@ for key, bindings in (item.get("NetworkSettings", {}).get("Ports") or {}).items(
             "host_ip": binding["HostIp"],
             "host_port": int(binding["HostPort"]),
         })
-if len(ports) > 1024:
+if len(ports) > port_plan.MAX_PUBLISHED_PORTS:
     raise SystemExit("too many published ports")
 body = {
     "container_id": item["Id"],
@@ -41,14 +40,6 @@ body = {
     "ports": ports,
 }
 args.data_dir.mkdir(parents=True, exist_ok=True)
-with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=args.data_dir, prefix=".publication-", delete=False) as output:
-    path = pathlib.Path(output.name)
-    json.dump(body, output, separators=(",", ":"))
-    output.flush()
-    os.fsync(output.fileno())
-try:
-    path.chmod(0o644)
-    path.replace(args.data_dir / "deployment-publication.json")
-finally:
-    path.unlink(missing_ok=True)
+port_plan.write_publication(args.data_dir / "deployment-publication.json",
+                            (json.dumps(body, separators=(",", ":")) + "\n").encode())
 print("Docker publication snapshot refreshed")

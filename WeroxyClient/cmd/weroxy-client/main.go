@@ -370,7 +370,7 @@ func runMenu(args []string) int {
 
 func runService(args []string) int {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "usage: weroxy-client service <install|enable|disable|start|stop|restart|status|uninstall> [--config <path>]")
+		fmt.Fprintln(os.Stderr, "usage: weroxy-client service <install|enable|disable|start|stop|restart|status|uninstall|uninstall-purge> [--config <path>]")
 		return 2
 	}
 	path, keyStdin, err := clientFlags(args[1:])
@@ -380,6 +380,13 @@ func runService(args []string) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	if args[0] == "uninstall-purge" && path == "" {
+		path, err = config.DefaultUserPath()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+	}
 	return clientservice.Manage(ctx, args[0], path)
 }
 

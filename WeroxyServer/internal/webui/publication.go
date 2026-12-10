@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"weroxy/server/internal/deployment"
 )
 
 // Publication is advisory Docker host binding evidence. It does not prove
@@ -45,7 +47,7 @@ func publicationStatus(dataDir string) Publication {
 	}
 	path := filepath.Join(dataDir, "deployment-publication.json")
 	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Size() > 64<<10 {
+	if err != nil || !info.Mode().IsRegular() || info.Size() > deployment.MaxSnapshotBytes {
 		return out
 	}
 	file, err := os.Open(path)
@@ -54,9 +56,9 @@ func publicationStatus(dataDir string) Publication {
 	}
 	defer file.Close()
 	var snap publicationFile
-	decoder := json.NewDecoder(file)
+	decoder := json.NewDecoder(io.LimitReader(file, deployment.MaxSnapshotBytes+1))
 	decoder.DisallowUnknownFields()
-	if decoder.Decode(&snap) != nil || len(snap.Ports) > 1024 {
+	if decoder.Decode(&snap) != nil || len(snap.Ports) > deployment.MaxPublishedPorts {
 		return out
 	}
 	var extra any

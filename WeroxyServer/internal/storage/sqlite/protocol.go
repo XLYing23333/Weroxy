@@ -65,15 +65,15 @@ func (db *DB) toLegacy(ctx context.Context, tx *sql.Tx, name string, macSecret [
 	if count > 0 {
 		return "", ErrLegacyExists
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT listen, target FROM weroxy_forwards WHERE device_id = ? ORDER BY id`, id)
+	rows, err := tx.QueryContext(ctx, `SELECT listen, target, source_addresses FROM weroxy_forwards WHERE device_id = ? ORDER BY id`, id)
 	if err != nil {
 		return "", err
 	}
-	type hop struct{ listen, target string }
+	type hop struct{ listen, target, sources string }
 	var hops []hop
 	for rows.Next() {
 		var item hop
-		if err := rows.Scan(&item.listen, &item.target); err != nil {
+		if err := rows.Scan(&item.listen, &item.target, &item.sources); err != nil {
 			rows.Close()
 			return "", err
 		}
@@ -103,7 +103,7 @@ func (db *DB) toLegacy(ctx context.Context, tx *sql.Tx, name string, macSecret [
 		return "", err
 	}
 	for _, item := range hops {
-		if _, err := insertEntity(ctx, tx, `INSERT INTO legacy_forwards(device_id, listen, target, created_at) VALUES (?, ?, ?, ?)`, deviceID, item.listen, item.target, now); err != nil {
+		if _, err := insertEntity(ctx, tx, `INSERT INTO legacy_forwards(device_id, listen, target, source_addresses, created_at) VALUES (?, ?, ?, ?, ?)`, deviceID, item.listen, item.target, item.sources, now); err != nil {
 			return "", err
 		}
 	}
@@ -150,15 +150,15 @@ func (db *DB) toWeroxy(ctx context.Context, tx *sql.Tx, name string, macSecret [
 	if count > 0 {
 		return "", ErrWeroxyExists
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT listen, target FROM legacy_forwards WHERE device_id = ? ORDER BY id`, id)
+	rows, err := tx.QueryContext(ctx, `SELECT listen, target, source_addresses FROM legacy_forwards WHERE device_id = ? ORDER BY id`, id)
 	if err != nil {
 		return "", err
 	}
-	type hop struct{ listen, target string }
+	type hop struct{ listen, target, sources string }
 	var hops []hop
 	for rows.Next() {
 		var item hop
-		if err := rows.Scan(&item.listen, &item.target); err != nil {
+		if err := rows.Scan(&item.listen, &item.target, &item.sources); err != nil {
 			rows.Close()
 			return "", err
 		}
@@ -189,8 +189,8 @@ func (db *DB) toWeroxy(ctx context.Context, tx *sql.Tx, name string, macSecret [
 	}
 	for _, item := range hops {
 		res, err := insertEntity(ctx, tx, `
-			INSERT INTO weroxy_forwards(device_id, listen, target, sharing_mode, min_ports, preferred_ports, max_ports, enabled, use_reserved, created_at)
-			VALUES (?, ?, ?, 'shared', 1, 1, 4, 1, 0, ?)`, deviceID, item.listen, item.target, now)
+			INSERT INTO weroxy_forwards(device_id, listen, target, source_addresses, sharing_mode, min_ports, preferred_ports, max_ports, enabled, use_reserved, created_at)
+			VALUES (?, ?, ?, ?, 'shared', 1, 1, 4, 1, 0, ?)`, deviceID, item.listen, item.target, item.sources, now)
 		if err != nil {
 			return "", err
 		}

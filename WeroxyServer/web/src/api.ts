@@ -139,6 +139,7 @@ export type Limits = {
 };
 
 export type Forward = {
+  source_addresses: string[];
   up_bytes?: number;
   down_bytes?: number;
   data_ports?: number[];

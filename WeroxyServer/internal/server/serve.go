@@ -108,7 +108,7 @@ func Start(ctx context.Context, cfg Config) error {
 	if has {
 		cfg.Log.Info("administrator is initialized", nil)
 	} else {
-		cfg.Log.Info("administrator is not initialized; open the one-time Web setup path printed to the console", nil)
+		cfg.Log.Info("administrator is not initialized; use the local deployment manager to display the private Web setup URL", nil)
 	}
 	runCtx, cancelRun := context.WithCancel(context.WithoutCancel(ctx))
 	defer cancelRun()
@@ -272,7 +272,7 @@ func listenWeroxy(ctx context.Context, dataDir string, log *logging.Logger, db *
 	mapped := make([]weroxy.Forward, len(forwards))
 	for i, forward := range forwards {
 		mapped[i] = weroxy.Forward{
-			ID: forward.ID, DeviceID: forward.DeviceID, Device: forward.Device, Listen: forward.Listen, Target: forward.Target,
+			ID: forward.ID, DeviceID: forward.DeviceID, Device: forward.Device, Listen: forward.Listen, Target: forward.Target, Sources: forward.Sources,
 			Mode: forward.Mode, Min: forward.Min, Preferred: forward.Preferred, Max: forward.Max,
 			DeviceMax: forward.DeviceMax, Enabled: forward.Enabled, UseReserved: forward.UseReserved, ManualPorts: forward.ManualPorts,
 		}
@@ -445,11 +445,11 @@ func pollListenerConfig(ctx context.Context, db *sqlite.DB, legacySvc *legacy.Se
 				}
 				old = make([]legacy.Forward, len(oldRows))
 				for i, item := range oldRows {
-					old[i] = legacy.Forward{ID: item.ID, DeviceID: item.DeviceID, Listen: item.Listen, Target: item.Target}
+					old[i] = legacy.Forward{ID: item.ID, DeviceID: item.DeviceID, Listen: item.Listen, Target: item.Target, Sources: item.Sources}
 				}
 				next = make([]weroxy.Forward, len(newRows))
 				for i, item := range newRows {
-					next[i] = weroxy.Forward{ID: item.ID, DeviceID: item.DeviceID, Device: item.Device, Listen: item.Listen, Target: item.Target,
+					next[i] = weroxy.Forward{ID: item.ID, DeviceID: item.DeviceID, Device: item.Device, Listen: item.Listen, Target: item.Target, Sources: item.Sources,
 						Mode: item.Mode, Min: item.Min, Preferred: item.Preferred, Max: item.Max,
 						DeviceMax: item.DeviceMax, Enabled: item.Enabled, UseReserved: item.UseReserved, ManualPorts: item.ManualPorts}
 				}
@@ -637,7 +637,7 @@ func listenLegacy(ctx context.Context, dataDir string, log *logging.Logger, db *
 	}
 	mapped := make([]legacy.Forward, len(forwards))
 	for i, forward := range forwards {
-		mapped[i] = legacy.Forward{ID: forward.ID, DeviceID: forward.DeviceID, Listen: forward.Listen, Target: forward.Target}
+		mapped[i] = legacy.Forward{ID: forward.ID, DeviceID: forward.DeviceID, Listen: forward.Listen, Target: forward.Target, Sources: forward.Sources}
 	}
 	svc := legacy.New(legacy.Options{
 		Secret:   secret,
@@ -777,7 +777,14 @@ func pollMetrics(ctx context.Context, db *sqlite.DB, count *metrics.Counters, st
 // pollConnectionDetails drains at most 256 changed sessions per tick. The
 // forwarding goroutines only update bounded memory; SQLite uses its low queue.
 func pollConnectionDetails(ctx context.Context, db *sqlite.DB, count *metrics.Counters) {
+	pruneOldRuns := true
 	write := func(parent context.Context) bool {
+		if pruneOldRuns {
+			q, cancel := context.WithTimeout(parent, 2*time.Second)
+			more, err := db.PruneVisitorCheckpoints(q, count.VisitorRunID())
+			cancel()
+			pruneOldRuns = more || err != nil
+		}
 		totals := count.DrainVisitorTotals(256)
 		if len(totals) > 0 {
 			q, cancel := context.WithTimeout(parent, 2*time.Second)
@@ -787,6 +794,7 @@ func pollConnectionDetails(ctx context.Context, db *sqlite.DB, count *metrics.Co
 				count.RequeueVisitorTotals(totals)
 				return false
 			}
+			count.AckVisitorTotals(totals)
 		}
 		items := count.DrainDetails(256)
 		if len(items) == 0 {

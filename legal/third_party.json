@@ -1,12 +1,12 @@
 {
   "schema": 1,
   "inputs": {
-    "WeroxyServer/go.mod": "34c621a3fe9e46d5c349a5ef72672e41ab50e97790763afa6b6bc234cfb97e3d",
-    "WeroxyClient/go.mod": "8318720349d20513fc648a9a172796fecb1c9413df2290c0bfc4707e3ffd215a",
-    "WeroxyServer/go.sum": "e51731d1b21844c147da454d26023c7aeeb9cead29df82e8c2abf3c8b95eff7c",
-    "WeroxyClient/go.sum": "e770a8271c6a69163aa0e32e3feffa4e9d83e638bbc95032a6496cc90365e155",
+    "WeroxyServer/go.mod": "c60fd5ea8dfff9a71352312347b0dc7419abb45254b28ee6ef07031dd4faadc4",
+    "WeroxyClient/go.mod": "c4760cd26053fec68434c60b5db0bfcdef3b128b2cef15c5cc935c19bb2e9802",
+    "WeroxyServer/go.sum": "d3e9e2930ad2a11622cb9c7931f21b65f8c2af826b6c91af2a8330fce40bdf2b",
+    "WeroxyClient/go.sum": "44eb12c7672e0f711851f2bb9f0b62d659b52ada1706cd25a378d01095fa31eb",
     "WeroxyServer/web/package.json": "78e00d604fa5132b5cf205057e0e26f81e739be74459152fdbb45f124773a577",
-    "WeroxyServer/web/package-lock.json": "ab7c83486ad0fb3ef146e0a0389ba8f0dd5633fc5e5947451358d0f353224798"
+    "WeroxyServer/web/package-lock.json": "2d95a41da8f3166add2c9cd29f908b312d982769d0f1f548b2781f1ee4fe23cf"
   },
   "packages": [
     {
@@ -115,7 +115,7 @@
     {
       "ecosystem": "go",
       "name": "golang.org/x/crypto",
-      "version": "v0.57.0",
+      "version": "v0.59.0",
       "scopes": [
         "WeroxyClient",
         "WeroxyServer"
@@ -137,7 +137,7 @@
     {
       "ecosystem": "go",
       "name": "golang.org/x/sys",
-      "version": "v0.48.0",
+      "version": "v0.50.0",
       "scopes": [
         "WeroxyClient",
         "WeroxyServer"
@@ -159,7 +159,7 @@
     {
       "ecosystem": "go",
       "name": "golang.org/x/term",
-      "version": "v0.46.0",
+      "version": "v0.48.0",
       "scopes": [
         "WeroxyServer"
       ],
@@ -272,7 +272,7 @@
     {
       "ecosystem": "toolchain",
       "name": "Go runtime and standard library",
-      "version": "go1.27.1",
+      "version": "go1.27.4",
       "scopes": [
         "WeroxyClient",
         "WeroxyServer"
@@ -1061,11 +1061,11 @@
     {
       "ecosystem": "npm",
       "name": "@intlify/core-base",
-      "version": "11.4.12",
+      "version": "11.4.24",
       "scopes": [
         "WeroxyServer"
       ],
-      "source": "https://registry.npmjs.org/@intlify/core-base/-/core-base-11.4.12.tgz",
+      "source": "https://registry.npmjs.org/@intlify/core-base/-/core-base-11.4.24.tgz",
       "files": [
         {
           "file": "LICENSE",
@@ -1073,7 +1073,7 @@
         }
       ],
       "license": "MIT",
-      "integrity": "sha512-tvYUWgMJmk+UvLFa7ck8uRQ9m19tTI9B2e01KCAjBV7+HN2zFLnnORvMO85hM1P8DIw4MTvot1ZSBUdoR+F6jA==",
+      "integrity": "sha512-lFEs4lR28ek9FP4AUoPQch5H2m4Jbf9jOUnIpHmapDda9ZNQueRGqac9hiIrQC2AxUXMMxSNceUhn9mNe/FuCQ==",
       "evidence": "locked-package",
       "usage": "Web dependency",
       "optional": false,
@@ -1082,11 +1082,11 @@
     {
       "ecosystem": "npm",
       "name": "@intlify/devtools-types",
-      "version": "11.4.12",
+      "version": "11.4.24",
       "scopes": [
         "WeroxyServer"
       ],
-      "source": "https://registry.npmjs.org/@intlify/devtools-types/-/devtools-types-11.4.12.tgz",
+      "source": "https://registry.npmjs.org/@intlify/devtools-types/-/devtools-types-11.4.24.tgz",
       "files": [
         {
           "file": "LICENSE",
@@ -1094,7 +1094,7 @@
         }
       ],
       "license": "MIT",
-      "integrity": "sha512-Ctkcs8DQItaEL9HHdkyasFFcZFP59iBvZmrjiA7b72JFq/JlI6c6GPQHN7oEwbYTo8rndPMqNY7SX71aPm4MkA==",
+      "integrity": "sha512-ffL2YMfN3+yKxPs4f2jp9H7crgTHi0okIDhYD/ygoE86WC+jcL6VTpGdL4Wx7qktSRo6M43jZnoUqXGRlVK4HQ==",
       "evidence": "locked-package",
       "usage": "Web dependency",
       "optional": false,
@@ -1103,11 +1103,11 @@
     {
       "ecosystem": "npm",
       "name": "@intlify/message-compiler",
-      "version": "11.4.12",
+      "version": "11.4.24",
       "scopes": [
         "WeroxyServer"
       ],
-      "source": "https://registry.npmjs.org/@intlify/message-compiler/-/message-compiler-11.4.12.tgz",
+      "source": "https://registry.npmjs.org/@intlify/message-compiler/-/message-compiler-11.4.24.tgz",
       "files": [
         {
           "file": "LICENSE",
@@ -1115,7 +1115,7 @@
         }
       ],
       "license": "MIT",
-      "integrity": "sha512-kBczk9r44fdBYnkC5tXRWa/UaA+e9NglXE3cX7jPnDd2nHzoFHYrKGfIbn8JFZpMA9omexZZo2WxOpTvlHdjsw==",
+      "integrity": "sha512-RrA+avo7TIUI4RXh410RbZ8L5W9J/clVOesrjvBQXb/zzHadwW1ZoKRJAYZb6F8mHkt3CpmZwD73FVykT8QDiA==",
       "evidence": "locked-package",
       "usage": "Web dependency",
       "optional": false,
@@ -1124,11 +1124,11 @@
     {
       "ecosystem": "npm",
       "name": "@intlify/shared",
-      "version": "11.4.12",
+      "version": "11.4.24",
       "scopes": [
         "WeroxyServer"
       ],
-      "source": "https://registry.npmjs.org/@intlify/shared/-/shared-11.4.12.tgz",
+      "source": "https://registry.npmjs.org/@intlify/shared/-/shared-11.4.24.tgz",
       "files": [
         {
           "file": "LICENSE",
@@ -1136,7 +1136,7 @@
         }
       ],
       "license": "MIT",
-      "integrity": "sha512-ojfehaXMFrGFcSnK3cJPaMxlrSXT8FwZUG9H4i+WKX4OFD4Yl1WKdTmfwoC0REnwIfTrnt1QhRtd8kwi/te6bQ==",
+      "integrity": "sha512-EHpLWIRIp6OkrvXSGlvSnNmtiTQofV5pPqc0eyvA1YrbOLMSzTnVnZUoDexT8DPGOxsaAXq28oxB4jkqgh+2xQ==",
       "evidence": "locked-package",
       "usage": "Web dependency",
       "optional": false,
@@ -2724,11 +2724,11 @@
     {
       "ecosystem": "npm",
       "name": "source-map-js",
-      "version": "1.2.1",
+      "version": "1.2.4",
       "scopes": [
         "WeroxyServer"
       ],
-      "source": "https://registry.npmjs.org/source-map-js/-/source-map-js-1.2.1.tgz",
+      "source": "https://registry.npmjs.org/source-map-js/-/source-map-js-1.2.4.tgz",
       "files": [
         {
           "file": "LICENSE",
@@ -2736,7 +2736,7 @@
         }
       ],
       "license": "BSD-3-Clause",
-      "integrity": "sha512-UXWMKhLOwVKb728IUtQPXxfYU+usdybtUrK/8uGE8CQMvrhOpwvzDBwj0QhSL7MQc7vIsISBG8VQ8+IDQxpfQA==",
+      "integrity": "sha512-J7ZjMvHd9O1fcT/5V09QWaaSl2BbWx3F6O08spde82Namf9UB0GxRVIPiNbVsdKkoizHiSpTodo3vp2bAy91MA==",
       "evidence": "locked-package",
       "usage": "Web dependency",
       "optional": false,
@@ -2816,11 +2816,11 @@
     {
       "ecosystem": "npm",
       "name": "vite",
-      "version": "7.3.6",
+      "version": "7.3.8",
       "scopes": [
         "WeroxyServer"
       ],
-      "source": "https://registry.npmjs.org/vite/-/vite-7.3.6.tgz",
+      "source": "https://registry.npmjs.org/vite/-/vite-7.3.8.tgz",
       "files": [
         {
           "file": "LICENSE.md",
@@ -2828,7 +2828,7 @@
         }
       ],
       "license": "MIT",
-      "integrity": "sha512-4XP60spRGjSZFf1qYH+dJIkK2znL3zQfl9KkOV9MkkRR/3Dls0dxaBsQPTloEc5BLXWPL9vsOxopxyKoMmDueg==",
+      "integrity": "sha512-3tTi78MAKhVk9h+YZVXMQ8POmneJuE97QUPAWtJghHzhH7BAyiqQOC2KZh1DWOsu/USB2cRXhznPByaabvYXfw==",
       "evidence": "locked-package",
       "usage": "Web build/platform optional dependency",
       "optional": false,
@@ -2900,11 +2900,11 @@
     {
       "ecosystem": "npm",
       "name": "vue-i18n",
-      "version": "11.4.12",
+      "version": "11.4.24",
       "scopes": [
         "WeroxyServer"
       ],
-      "source": "https://registry.npmjs.org/vue-i18n/-/vue-i18n-11.4.12.tgz",
+      "source": "https://registry.npmjs.org/vue-i18n/-/vue-i18n-11.4.24.tgz",
       "files": [
         {
           "file": "LICENSE",
@@ -2912,7 +2912,7 @@
         }
       ],
       "license": "MIT",
-      "integrity": "sha512-yvArvvo3ErLKFNlQrZUGmRkxL/ctM5xFYtE9FxTKiE/PalWP1bnTopBgbSRGLluYEyYSNl1Pt8l2J7zVavbXww==",
+      "integrity": "sha512-tJOAoZawEz2xFdDyHD2prvIjf1VbsTJUUeAe0VY9wiMzZV/SYhq3uz92achoGPGZk9eaBykyAI2NcvUcsX/ESw==",
       "evidence": "locked-package",
       "usage": "Web dependency",
       "optional": false,

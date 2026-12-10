@@ -40,9 +40,13 @@ func newRestoreFixture(t *testing.T) restoreFixture {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	phc, err := db.PasswordPHC(ctx, "restore-user")
+	if err != nil {
+		t.Fatal(err)
+	}
 	old := sha256.Sum256([]byte("old-session"))
 	current := sha256.Sum256([]byte("current-session"))
-	if err = db.CreateAdminSession(ctx, "restore-user", old[:], time.Now().Add(time.Hour)); err != nil {
+	if err = db.CreateAdminSession(ctx, "restore-user", phc, old[:], time.Now().Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	if err = db.AddWeroxyDevice(ctx, "original", "uid-original", []byte("mac-original"), "key-original"); err != nil {
@@ -65,7 +69,7 @@ func newRestoreFixture(t *testing.T) restoreFixture {
 	if err = db.SetDevicePaused(ctx, "legacy", "legacy-original", true); err != nil {
 		t.Fatal(err)
 	}
-	if err = db.CreateAdminSession(ctx, "restore-user", current[:], time.Now().Add(time.Hour)); err != nil {
+	if err = db.CreateAdminSession(ctx, "restore-user", phc, current[:], time.Now().Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	if err = db.AddWeroxyDevice(ctx, "keep-current", "uid-current", []byte("mac-current"), "key-current"); err != nil {

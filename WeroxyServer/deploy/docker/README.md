@@ -4,10 +4,10 @@ The server release contains a Docker image and the `manage` entry point. The hos
 
 ## Installation
 
-Download the server archive and `SHA256SUMS` from the [v0.5.1 release](https://github.com/XLYing23333/Weroxy/releases/tag/v0.5.1). In the download directory, verify the archive, extract it, and open the management menu.
+Download the server archive and `SHA256SUMS` from the [v0.5.2 release](https://github.com/XLYing23333/Weroxy/releases/tag/v0.5.2). In the download directory, verify the archive, extract it, and open the management menu.
 
 ```sh
-package=weroxy-server_0.5.1_linux_amd64.release.tar.gz
+package=weroxy-server_0.5.2_linux_amd64.release.tar.gz
 awk -v file="$package" '$2 == file' SHA256SUMS | sha256sum -c - &&
   sudo install -d -m 700 /opt/weroxy &&
   sudo tar -xzf "$package" -C /opt/weroxy &&
@@ -24,9 +24,15 @@ Select **Install** for a fresh database. The menu checks the package, imports th
 | Forward pool | 29000–29099 |
 | Data pool | 29100–29199 |
 
+Each pool supports up to 1,024 candidate ports. The publication snapshot supports 2,051 bindings across both pools and the three fixed entries.
+
 Occupied entry ports prevent startup; occupied pool ports are skipped. Check host and cloud firewall rules and verify external reachability. Control traffic and data binding use Noise; the subsequent business stream uses its own protocol. The management interface uses HTTP.
 
+An external HTTPS reverse proxy can forward the management site to the published HTTP port. Preserve the browser-facing `Host` header, including any non-default port. Overwrite `X-Forwarded-Proto` with the public scheme and pass `Origin` and `Sec-Fetch-Site` through unchanged. For separate client connection and login budgets, write the comma-separated TCP peer IPs used exclusively by your proxies to `deploy/data/trusted-proxies` (inside the container, `/data/trusted-proxies`). Use a regular text file readable by the service. Configure each proxy to overwrite `X-Forwarded-For` with one verified client IP. A shared NAT gateway is unsuitable as a trusted peer. Restart WeroxyServer to apply. Management writes through HTTPS require `Sec-Fetch-Site: same-origin`. HTTP and HTTPS have separate sessions, and the HTTPS session cookie uses `Secure`.
+
 ## Management
+
+In the terminal menu, use the arrow keys or j/k to move between available actions. An installed deployment opens on **Status**. Home and End move to the first and last available action. Press R to refresh the deployment state. During an update check, Esc or q returns to the menu.
 
 Run `sudo /opt/weroxy/manage` for the interactive menu, or use a command:
 
@@ -44,3 +50,5 @@ Uninstall removes the deployment's containers and tasks while retaining data. Pa
 ## Backup and recovery
 
 Stop the service and securely back up the complete `deploy/data` directory and deployment configuration before upgrading. The data directory includes encryption material needed to recover device credentials; a SQLite-only backup is insufficient. Keep a verified package available for recovery. The deployment manager also provides offline backup, upgrade, and rollback operations.
+
+Database migration 43 retains the 65,536 most recently seen visitor identities across the server. Each identity consists of a protocol, device ID, and source IP. Upgrading a larger database removes older visitor details and their checkpoints. Device, forward, and server traffic totals are stored independently.

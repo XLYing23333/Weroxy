@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"weroxy/server/internal/logging"
+	"weroxy/server/internal/policy"
 	lp "weroxy/server/internal/protocol/legacy"
 )
 
@@ -534,15 +535,19 @@ func readLog(t *testing.T, dir string) string {
 
 func TestWildcardReloadAddsLegacyForward(t *testing.T) {
 	secret, key := testSecret(t)
-	svc := New(Options{Secret: secret,
+	admit := policy.NewAdmission(8)
+	svc := New(Options{Secret: secret, Admit: admit, Rules: &policy.Table{},
 		Devices:  []Device{{ID: 1, Name: "box", KeyMAC: MAC(secret, []byte(key))}},
 		Forwards: []Forward{{ID: 1, DeviceID: 1, Listen: "0.0.0.0:0", Target: "127.0.0.1:9"}}})
-	_, bound, err := svc.Start(t.Context(), "127.0.0.1:0")
+	control, bound, err := svc.Start(t.Context(), "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, port, _ := net.SplitHostPort(bound[0])
 	old := svc.listeners[1]
+	if got := svc.forwards[0].Listen; got != net.JoinHostPort("0.0.0.0", port) {
+		t.Fatalf("policy address after startup: %s", got)
+	}
 	desired := []Forward{
 		{ID: 1, DeviceID: 1, Listen: net.JoinHostPort("0.0.0.0", port), Target: "127.0.0.1:9"},
 		{ID: 2, DeviceID: 1, Listen: "0.0.0.0:0", Target: "127.0.0.1:9"},
@@ -550,9 +555,26 @@ func TestWildcardReloadAddsLegacyForward(t *testing.T) {
 	if err := svc.ReconcileForwards(t.Context(), desired); err != nil {
 		t.Fatal(err)
 	}
+	if svc.forwards[0].Listen != desired[0].Listen {
+		t.Fatalf("policy address after reload: %s", svc.forwards[0].Listen)
+	}
 	if svc.listeners[1] != old || svc.listeners[2] == nil {
 		t.Fatal("listeners not retained/added")
 	}
+	client := dial(t, control)
+	mustWrite(t, client, lp.Frame{Type: lp.TypeAuth, URI: key})
+	mustWrite(t, client, lp.Frame{Type: lp.TypeHeartbeat})
+	if reply := mustRead(t, client); reply.Type != lp.TypeHeartbeat {
+		t.Fatal(reply.Type)
+	}
+	_, network, _ := net.ParseCIDR("127.0.0.0/8")
+	admit.SetLimits([]policy.Ban{{Scope: "forward", Key: "box|" + desired[0].Listen, Net: network}}, nil)
+	blocked := dial(t, net.JoinHostPort("127.0.0.1", port))
+	defer blocked.Close()
+	if !closedWithin(blocked, time.Second) {
+		t.Fatal("configured IPv4 wildcard policy not applied")
+	}
+
 }
 
 func TestUnexpectedAuthenticatedFrameReleasesControl(t *testing.T) {
@@ -638,4 +660,60 @@ func TestIdlePoolChurnDoesNotRetainDeviceIDs(t *testing.T) {
 	if len(svc.idleCount) != 0 || len(svc.idleConns) != 0 || svc.idleTotal != 0 {
 		t.Fatal("empty idle pool retained device entries")
 	}
+}
+
+func TestClaimChecksCurrentCredential(t *testing.T) {
+	secret, key := testSecret(t)
+	old := Device{ID: 1, Name: "box", KeyMAC: MAC(secret, []byte(key))}
+	svc := New(Options{Secret: secret, Devices: []Device{old}})
+	svc.ctx = t.Context()
+	left, right := net.Pipe()
+	defer left.Close()
+	defer right.Close()
+	for _, desired := range [][]Device{
+		{{ID: 1, KeyMAC: MAC(secret, []byte("replacement"))}},
+		{{ID: 1, KeyMAC: old.KeyMAC, Paused: true}}, nil,
+	} {
+		if err := svc.ReconcileDevices(t.Context(), desired); err != nil {
+			t.Fatal(err)
+		}
+		if svc.claim(old, right) != nil {
+			t.Fatal("accepted obsolete device snapshot")
+		}
+	}
+}
+
+func TestForwardSourceReload(t *testing.T) {
+	secret, key := testSecret(t)
+	sources, err := policy.ParseSources([]string{"192.0.2.0/24"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := Forward{ID: 1, DeviceID: 1, Listen: "127.0.0.1:0", Target: "127.0.0.1:22", Sources: sources}
+	svc := New(Options{Secret: secret, Devices: []Device{{ID: 1, Name: "box", KeyMAC: MAC(secret, []byte(key))}}, Forwards: []Forward{f}})
+	control, bound, err := svc.Start(t.Context(), "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := dial(t, control)
+	frames := readFrames(client)
+	mustWrite(t, client, lp.Frame{Type: lp.TypeAuth, URI: key})
+	mustWrite(t, client, lp.Frame{Type: lp.TypeHeartbeat})
+	waitType(t, frames, lp.TypeHeartbeat)
+	f.Listen = bound[0]
+	denied := dial(t, f.Listen)
+	defer denied.Close()
+	if !closedWithin(denied, time.Second) {
+		t.Fatal("unlisted visitor remained connected")
+	}
+	f.Sources, err = policy.ParseSources([]string{"127.0.0.0/8"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.ReconcileForwards(t.Context(), []Forward{f}); err != nil {
+		t.Fatal(err)
+	}
+	visitor := dial(t, f.Listen)
+	defer visitor.Close()
+	waitType(t, frames, lp.TypeConnect)
 }

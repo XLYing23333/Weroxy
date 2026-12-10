@@ -1,6 +1,28 @@
 package metrics
 
-import "time"
+import "sort"
+
+func (c *Counters) removeActiveVisitor(s *Session) {
+	k := visitorKey{s.Protocol, s.DeviceID, s.IP}
+	if c.activeVisitors[k] <= 1 {
+		delete(c.activeVisitors, k)
+	} else {
+		c.activeVisitors[k]--
+	}
+}
+
+// FillVisitorActivity reads one counter per visible row, independent of session count.
+func (c *Counters) FillVisitorActivity(protocol string, deviceID int64, page []Visitor) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for i := range page {
+		n := c.activeVisitors[visitorKey{protocol, deviceID, page[i].IP}]
+		page[i].ActiveConnections, page[i].Active = n, n > 0
+	}
+}
 
 // DeviceVisitors isolates protocols and stable IDs and never changes accounting.
 func (c *Counters) DeviceVisitors(protocol string, deviceID int64) []Visitor {
@@ -8,7 +30,6 @@ func (c *Counters) DeviceVisitors(protocol string, deviceID int64) []Visitor {
 		return []Visitor{}
 	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	grouped := map[string]*Visitor{}
 	for _, s := range c.sessions {
 		if s.Protocol != protocol || s.DeviceID != deviceID || s.IP == "" || s.VisitorHidden {
@@ -32,24 +53,17 @@ func (c *Counters) DeviceVisitors(protocol string, deviceID int64) []Visitor {
 			r.Last = s.Last.Unix()
 		}
 	}
+	c.mu.Unlock()
 	out := make([]Visitor, 0, len(grouped))
 	for _, r := range grouped {
 		out = append(out, *r)
 	}
-	for i := 1; i < len(out); i++ {
-		r := out[i]
-		j := i
-		for j > 0 && out[j-1].Last < r.Last {
-			out[j] = out[j-1]
-			j--
-		}
-		out[j] = r
-	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Last > out[j].Last })
 	return out
 }
 
 // DeleteVisitors marks existing bounded details only; any new session reappears.
-func (c *Counters) DeleteVisitors(protocol string, deviceID int64, ips []string) (deleted, active []string) {
+func (c *Counters) DeleteVisitors(protocol string, deviceID int64, ips []string) (deleted, active []string, hidden []VisitorTotal) {
 	deleted = []string{}
 	active = []string{}
 	if c == nil {
@@ -76,15 +90,10 @@ func (c *Counters) DeleteVisitors(protocol string, deviceID int64, ips []string)
 			active = append(active, ip)
 		} else {
 			k := visitorKey{protocol, deviceID, ip}
-			v := c.visitors[k]
-			if v == nil && len(c.visitors) < maxVisitorTotals {
-				v = &VisitorTotal{RunID: c.runID, Protocol: protocol, DeviceID: deviceID, IP: ip, Since: time.Now().UTC().Format(time.RFC3339Nano)}
-				c.visitors[k] = v
-			}
-			if v != nil {
+			if v := c.visitorLocked(k); v != nil {
 				v.Hidden = true
-				v.Version++
-				c.visitorDirty[k] = true
+				c.markVisitorLocked(k, v)
+				hidden = append(hidden, *v)
 			}
 			deleted = append(deleted, ip)
 		}

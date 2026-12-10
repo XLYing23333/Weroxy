@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"weroxy/server/internal/catalog"
+	"weroxy/server/internal/listenaddr"
 	"weroxy/server/internal/metrics"
 	"weroxy/server/internal/ports"
 )
@@ -64,7 +65,7 @@ func (s *Service) StartAllocated(ctx context.Context, controlAddr string) (strin
 		for _, item := range out.Assignments {
 			dp := byPort[item.Port]
 			if dp == nil {
-				ln, err := net.Listen("tcp", net.JoinHostPort(host, strconv.Itoa(item.Port)))
+				ln, err := listenaddr.ListenTCP(net.JoinHostPort(host, strconv.Itoa(item.Port)))
 				if err != nil {
 					closeOpened()
 					if !errors.Is(err, syscall.EADDRINUSE) {
@@ -87,7 +88,7 @@ func (s *Service) StartAllocated(ctx context.Context, controlAddr string) (strin
 		byPort = map[int]*dataPort{}
 	}
 
-	controlLn, err := net.Listen("tcp", controlAddr)
+	controlLn, err := listenaddr.ListenTCP(controlAddr)
 	if err != nil {
 		closeOpened()
 		return "", nil, nil, err
@@ -100,7 +101,7 @@ func (s *Service) StartAllocated(ctx context.Context, controlAddr string) (strin
 		if _, rejected := out.Rejected[forward.ID]; rejected || !forward.Enabled || !hasAssignment(out.Assignments, forward.ID) {
 			continue
 		}
-		ln, listenErr := net.Listen("tcp", forward.Listen)
+		ln, listenErr := listenaddr.ListenTCP(forward.Listen)
 		if listenErr != nil {
 			closeOpened()
 			for _, item := range forwardLns {
@@ -110,7 +111,7 @@ func (s *Service) StartAllocated(ctx context.Context, controlAddr string) (strin
 		}
 		opened = append(opened, ln)
 		forwardLns[forward.ID] = ln
-		s.forwards[i].Listen = ln.Addr().String()
+		s.forwards[i].Listen = listenaddr.Bound(s.forwards[i].Listen, ln.Addr())
 		bound = append(bound, ln.Addr().String())
 
 	}
@@ -124,6 +125,7 @@ func (s *Service) StartAllocated(ctx context.Context, controlAddr string) (strin
 	sort.Strings(dataAddrs)
 	s.mu.Lock()
 	s.ctx = ctx
+	s.controlListener = controlLn
 	s.dataPorts = portsLive
 	for id, ln := range forwardLns {
 		s.forwardLns[id] = ln
@@ -583,8 +585,16 @@ func (s *Service) Ready() bool {
 	if s.draining.Load() || s.ctx == nil || s.ctx.Err() != nil {
 		return false
 	}
+	if listenaddr.Failed(s.controlListener) || listenaddr.Failed(s.singleDataListener) {
+		return false
+	}
+	for _, ln := range s.forwardLns {
+		if listenaddr.Failed(ln) {
+			return false
+		}
+	}
 	for _, port := range s.dataPorts {
-		if port.failed || port.probeBad {
+		if port.failed || port.probeBad || listenaddr.Failed(port.ln) {
 			return false
 		}
 	}

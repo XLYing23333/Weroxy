@@ -40,3 +40,15 @@ func Matches(actual net.Addr, configured string) bool {
 	}
 	return ip.Equal(tcp.IP) && tcp.Zone == ""
 }
+
+// Bound keeps the configured address as the policy identity, filling an ephemeral port after bind.
+func Bound(configured string, actual net.Addr) string {
+	host, port, err := net.SplitHostPort(configured)
+	if err == nil && port == "0" {
+		_, port, err = net.SplitHostPort(actual.String())
+		if err == nil {
+			return net.JoinHostPort(host, port)
+		}
+	}
+	return configured
+}

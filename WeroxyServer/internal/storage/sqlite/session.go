@@ -31,7 +31,7 @@ type UISettings struct {
 }
 
 // CreateAdminSession stores the digest of a session token.
-func (db *DB) CreateAdminSession(ctx context.Context, username string, digest []byte, expires time.Time) error {
+func (db *DB) CreateAdminSession(ctx context.Context, username, verifiedPHC string, digest []byte, expires time.Time) error {
 	// Commit bounded cleanup independently so rejected logins still free stale rows.
 	if err := db.Do(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `DELETE FROM admin_sessions WHERE id IN (
@@ -53,12 +53,19 @@ func (db *DB) CreateAdminSession(ctx context.Context, username string, digest []
 		if total >= 4096 || live >= 32 {
 			return ErrSessionCapacity
 		}
-		_, err := tx.ExecContext(ctx, `
+		result, err := tx.ExecContext(ctx, `
 			INSERT INTO admin_sessions(username, token_mac, expires_at, created_at, reauthenticated_at)
-			VALUES (?, ?, ?, ?, ?)`,
-			username, digest, expires.UTC().Format(time.RFC3339Nano), now, now)
+			SELECT username, ?, ?, ?, ? FROM administrators WHERE username = ? AND password_phc = ?`,
+			digest, expires.UTC().Format(time.RFC3339Nano), now, now, username, verifiedPHC)
 		if err != nil {
 			return err
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n != 1 {
+			return ErrSession
 		}
 		return insertAudit(ctx, tx, "web.login", "success", username, now)
 	})

@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"time"
+
+	"weroxy/server/internal/policy"
 )
 
 var (
@@ -28,6 +30,7 @@ type LegacyDevice struct {
 
 // LegacyForward is one fixed visitor listener and its LAN target.
 type LegacyForward struct {
+	Sources  policy.SourceList
 	ID       int64
 	DeviceID int64
 	Listen   string
@@ -119,7 +122,7 @@ func (db *DB) ListLegacy(ctx context.Context) ([]LegacyDevice, []LegacyForward, 
 	if err := deviceRows.Err(); err != nil {
 		return nil, nil, err
 	}
-	forwardRows, err := db.QueryRows(ctx, `SELECT id, device_id, listen, target FROM legacy_forwards ORDER BY id`)
+	forwardRows, err := db.QueryRows(ctx, `SELECT id, device_id, listen, target, source_addresses FROM legacy_forwards ORDER BY id`)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -127,7 +130,12 @@ func (db *DB) ListLegacy(ctx context.Context) ([]LegacyDevice, []LegacyForward, 
 	var forwards []LegacyForward
 	for forwardRows.Next() {
 		var item LegacyForward
-		if err := forwardRows.Scan(&item.ID, &item.DeviceID, &item.Listen, &item.Target); err != nil {
+		var rawSources string
+		if err := forwardRows.Scan(&item.ID, &item.DeviceID, &item.Listen, &item.Target, &rawSources); err != nil {
+			return nil, nil, err
+		}
+		item.Sources, err = readForwardSources(rawSources)
+		if err != nil {
 			return nil, nil, err
 		}
 		forwards = append(forwards, item)

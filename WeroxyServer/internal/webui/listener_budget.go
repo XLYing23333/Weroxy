@@ -13,13 +13,14 @@ const managementConnectionsPerIP = 16
 // refused socket. Entries disappear when the last admitted socket closes.
 type budgetListener struct {
 	net.Listener
-	mu    sync.Mutex
-	total int
-	byIP  map[netip.Addr]int
+	mu      sync.Mutex
+	trusted proxyPeers
+	total   int
+	byIP    map[netip.Addr]int
 }
 
-func newBudgetListener(listener net.Listener) net.Listener {
-	return &budgetListener{Listener: listener, byIP: make(map[netip.Addr]int)}
+func newBudgetListener(listener net.Listener, peers proxyPeers) net.Listener {
+	return &budgetListener{Listener: listener, trusted: peers, byIP: make(map[netip.Addr]int)}
 }
 func (l *budgetListener) Accept() (net.Conn, error) {
 	for {
@@ -35,7 +36,7 @@ func (l *budgetListener) Accept() (net.Conn, error) {
 		}
 		ip = ip.Unmap().WithZone("")
 		l.mu.Lock()
-		allowed := l.total < managementConnections && l.byIP[ip] < managementConnectionsPerIP
+		allowed := l.total < managementConnections && (l.trusted[ip] || l.byIP[ip] < managementConnectionsPerIP)
 		if allowed {
 			l.total++
 			l.byIP[ip]++

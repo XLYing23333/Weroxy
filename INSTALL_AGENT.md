@@ -1,8 +1,8 @@
 # Installing Weroxy with an Agent / Agent 安装约定
 
 Project: https://github.com/XLYing23333/Weroxy
-Release: https://github.com/XLYing23333/Weroxy/releases/tag/v0.5.1
-Assets: https://github.com/XLYing23333/Weroxy/releases/download/v0.5.1/
+Release: https://github.com/XLYing23333/Weroxy/releases/tag/v0.5.2
+Assets: https://github.com/XLYing23333/Weroxy/releases/download/v0.5.2/
 
 Read README.md or README-CN.md for commands and prerequisites. This file describes
 installation; it does not authorize touching an unspecified host or changing
@@ -14,14 +14,14 @@ unrelated production services.
   Linux amd64. Client: amd64/arm64 deb, x86_64/aarch64 RPM, x86_64 pacman.
 - Inspect existing Weroxy services, containers, data and occupied ports. Record
   other production services before acting. Never expose credentials in the report.
-- Fetch assets and SHA256SUMS from the same v0.5.1 release. Verify the selected
+- Fetch assets and SHA256SUMS from the same v0.5.2 release. Verify the selected
   file with sha256sum before extraction or package installation. Checksums detect
   corruption; they are not an independent publisher signature.
 - For a new deployment, use the server and client packages from the same release.
 
 ## Server
 
-Use `weroxy-server_0.5.1_linux_amd64.release.tar.gz`. It includes an offline Docker
+Use `weroxy-server_0.5.2_linux_amd64.release.tar.gz`. It includes an offline Docker
 image, the `manage` entry point, deployment code, notices, and provenance.
 Extract into a fresh root-owned `/opt/weroxy` directory, then run `sudo ./manage`.
 Do not extract over a live deployment. Existing installations need private data
@@ -45,7 +45,7 @@ credentials across an untrusted management network.
 
 Prefer the native package for the host. The Client tar.gz is a deb bundle, not an
 alternative service installer; extract and install its matching deb. Debian/Ubuntu:
-`sudo apt install ./weroxy-client_0.5.1_<architecture>.deb`.
+`sudo apt install ./weroxy-client_0.5.2_<architecture>.deb`.
 RPM uses dnf/yum; pacman uses `pacman -U`. Never run package installation scripts
 separately. Do not overwrite another user's profile or enable autostart implicitly.
 

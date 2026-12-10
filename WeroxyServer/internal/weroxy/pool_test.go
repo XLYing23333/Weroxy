@@ -2,6 +2,7 @@ package weroxy
 
 import (
 	"encoding/hex"
+	"io"
 	"net"
 	"strconv"
 	"testing"
@@ -372,7 +373,8 @@ func TestWildcardReloadAddsForwardAndPreservesLiveSession(t *testing.T) {
 	dir := t.TempDir()
 	echo := echoServer(t)
 	pool := ports.Pool{First: dataPort, Last: dataPort}
-	svc := New(Options{Devices: []Device{{ID: 1, Name: "box", UID: uid, TokenMAC: legacy.MAC(secret, token), Credential: secure.Derive(token, "control")}},
+	admit := policy.NewAdmission(8)
+	svc := New(Options{Admit: admit, Rules: &policy.Table{}, Devices: []Device{{ID: 1, Name: "box", UID: uid, TokenMAC: legacy.MAC(secret, token), Credential: secure.Derive(token, "control")}},
 		Forwards: []Forward{{ID: 1, DeviceID: 1, Listen: "0.0.0.0:0", Target: echo}},
 		Pool:     &pool, PoolHost: "0.0.0.0"})
 	control, _, bound, err := svc.StartAllocated(t.Context(), "127.0.0.1:0")
@@ -386,6 +388,9 @@ func TestWildcardReloadAddsForwardAndPreservesLiveSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if got := svc.forwards[0].Listen; got != net.JoinHostPort("0.0.0.0", port) {
+		t.Fatalf("policy address after startup: %s", got)
+	}
 	desired := []Forward{
 		{ID: 1, DeviceID: 1, Listen: net.JoinHostPort("0.0.0.0", port), Target: echo, Mode: ports.Shared, Min: 1, Preferred: 1, Max: 1, Enabled: true},
 		{ID: 2, DeviceID: 1, Listen: "0.0.0.0:0", Target: echo, Mode: ports.Shared, Min: 1, Preferred: 1, Max: 1, Enabled: true},
@@ -397,8 +402,19 @@ func TestWildcardReloadAddsForwardAndPreservesLiveSession(t *testing.T) {
 	if err := svc.ReconcileForwards(t.Context(), desired, assignments, &pool, "0.0.0.0"); err != nil {
 		t.Fatal(err)
 	}
+	if svc.forwards[0].Listen != desired[0].Listen {
+		t.Fatalf("policy address after reload: %s", svc.forwards[0].Listen)
+	}
 	if got := roundTrip(t, held.visitor, "after"); got != "after" {
 		t.Fatalf("existing session = %q", got)
+	}
+	_, network, _ := net.ParseCIDR("127.0.0.0/8")
+	admit.SetLimits([]policy.Ban{{Scope: "forward", Key: "box|" + desired[0].Listen, Net: network}}, nil)
+	blocked := dialTCP(t, net.JoinHostPort("127.0.0.1", port))
+	defer blocked.Close()
+	blocked.SetReadDeadline(time.Now().Add(time.Second))
+	if _, err := blocked.Read(make([]byte, 1)); err != io.EOF {
+		t.Fatal("configured IPv4 wildcard policy not applied", err)
 	}
 	snapshot := svc.SnapshotForwards()
 	added := holdEcho(t, dir, uid, client, snapshot.Forwards[1].Listen, echo, "new")
@@ -426,4 +442,35 @@ func TestSuccessfulHealthObservationsRespectCacheBudget(t *testing.T) {
 	if svc.portHealth[portHealthKey{deviceID: 1, port: 29100}].success.IsZero() {
 		t.Fatal("existing observation could not recover")
 	}
+}
+
+func TestForwardSourceReload(t *testing.T) {
+	token := bytes32(21)
+	uid := hex.EncodeToString(bytes32(22)[:16])
+	sources, err := policy.ParseSources([]string{"192.0.2.0/24"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := Forward{ID: 1, DeviceID: 1, Listen: "127.0.0.1:0", Target: "127.0.0.1:22", Sources: sources}
+	svc := New(Options{Devices: []Device{{ID: 1, Name: "box", UID: uid, TokenMAC: legacy.MAC(bytes32(20), token), Credential: secure.Derive(token, "control")}}, Forwards: []Forward{f}})
+	control, _, bound, err := svc.Start(t.Context(), "127.0.0.1:0", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := authControl(t, control, t.TempDir(), uid, token)
+	f.Listen = bound[0]
+	denied := dialTCP(t, f.Listen)
+	defer denied.Close()
+	denied.SetReadDeadline(time.Now().Add(time.Second))
+	if _, err := denied.Read(make([]byte, 1)); err != io.EOF {
+		t.Fatalf("unlisted visitor read: %v", err)
+	}
+	f.Sources, err = policy.ParseSources([]string{"127.0.0.1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.ReconcileForwards(t.Context(), []Forward{f}, nil, nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	openVisitor(t, client, f.Listen)
 }

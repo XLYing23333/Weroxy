@@ -21,26 +21,67 @@ type VisitorTotal struct {
 	Connections uint64
 	Bytes       uint64
 	Version     uint64
-	Last        int64
-	Since       string
-	Hidden      bool
+	// FirstVersion starts a new counter baseline after a durable entry is evicted.
+	FirstVersion uint64
+	Last         int64
+	Since        string
+	Hidden       bool
 }
 
 const maxVisitorTotals = 8192
+
+func (c *Counters) visitorLocked(k visitorKey) *VisitorTotal {
+	if v := c.visitors[k]; v != nil {
+		return v
+	}
+	if len(c.visitors) >= maxVisitorTotals {
+		for clean := range c.visitorClean {
+			delete(c.visitorClean, clean)
+			delete(c.visitors, clean)
+			break
+		}
+		if len(c.visitors) >= maxVisitorTotals {
+			return nil
+		}
+	}
+	v := &VisitorTotal{RunID: c.runID, Protocol: k.Protocol, DeviceID: k.DeviceID, IP: k.IP,
+		Since: time.Now().UTC().Format(time.RFC3339Nano), FirstVersion: c.visitorVersion + 1}
+	c.visitors[k] = v
+	return v
+}
+
+func (c *Counters) markVisitorLocked(k visitorKey, v *VisitorTotal) {
+	c.visitorVersion++
+	v.Version = c.visitorVersion
+	delete(c.visitorClean, k)
+	c.visitorDirty[k] = true
+}
+
+// AckVisitorTotals makes only the exact committed snapshot eligible for eviction.
+func (c *Counters) AckVisitorTotals(items []VisitorTotal) {
+	if len(items) == 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, saved := range items {
+		k := visitorKey{saved.Protocol, saved.DeviceID, saved.IP}
+		if v := c.visitors[k]; v != nil && v.Version == saved.Version {
+			c.visitorClean[k] = struct{}{}
+			delete(c.visitorDirty, k)
+		}
+	}
+}
 
 func (c *Counters) noteVisitorLocked(s *Session, bytes uint64) {
 	if net.ParseIP(s.IP) == nil {
 		return
 	}
 	k := visitorKey{s.Protocol, s.DeviceID, s.IP}
-	v := c.visitors[k]
+	v := c.visitorLocked(k)
 	if v == nil {
-		if len(c.visitors) >= maxVisitorTotals {
-			c.droppedDetails++
-			return
-		}
-		v = &VisitorTotal{RunID: c.runID, Protocol: s.Protocol, DeviceID: s.DeviceID, IP: s.IP, Since: time.Now().UTC().Format(time.RFC3339Nano)}
-		c.visitors[k] = v
+		c.droppedDetails++
+		return
 	}
 	if !s.visitorCounted {
 		v.Connections++
@@ -50,8 +91,7 @@ func (c *Counters) noteVisitorLocked(s *Session, bytes uint64) {
 	v.Bytes += bytes
 	v.OS = s.OS
 	v.Last = time.Now().Unix()
-	v.Version++
-	c.visitorDirty[k] = true
+	c.markVisitorLocked(k, v)
 }
 
 func (c *Counters) VisitorTotals(protocol string, id int64) []VisitorTotal {
@@ -97,7 +137,10 @@ func (c *Counters) RequeueVisitorTotals(items []VisitorTotal) {
 	defer c.mu.Unlock()
 	for _, v := range items {
 		k := visitorKey{v.Protocol, v.DeviceID, v.IP}
-		if c.visitors[k] != nil {
+		if current := c.visitors[k]; current != nil && current.Version == v.Version {
+			if _, clean := c.visitorClean[k]; clean {
+				continue
+			}
 			c.visitorDirty[k] = true
 		}
 	}

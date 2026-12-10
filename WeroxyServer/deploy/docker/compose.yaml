@@ -2,7 +2,7 @@
 # Initialize the same container port pool in /data before startup.
 services:
   weroxy:
-    image: ${WEROXY_IMAGE:-weroxy-server:0.5.1}
+    image: ${WEROXY_IMAGE:-weroxy-server:0.5.2}
     build:
       context: ../..
       dockerfile: DockerFile
