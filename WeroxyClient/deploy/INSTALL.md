@@ -1,4 +1,4 @@
-# WeroxyClient 0.5.2 Linux 原生安装
+# WeroxyClient 0.5.4 Linux 原生安装
 
 仅发布 Linux 原生安装包，内含静态 Go 程序、版本信息、systemd 单元与许可证。运行时无需 Docker、JRE、Node.js 或证书。
 
@@ -8,7 +8,7 @@
 | Fedora、CentOS 7 | x86_64、aarch64 | RPM |
 | Arch Linux | x86_64 | pacman |
 
-从可信发布来源取得包与 SHA256SUMS，在包目录运行 `sha256sum -c SHA256SUMS`。Debian/Ubuntu 使用 `sudo apt install ./weroxy-client_0.5.2_amd64.deb`；Fedora 使用 dnf、CentOS 7 使用 yum、Arch 使用 `sudo pacman -U ./<包.pkg.tar.zst>`。
+从可信发布来源取得包与 SHA256SUMS，在包目录将 `package` 设为所选文件名，运行 `awk -v file="$package" '$2 == file' SHA256SUMS | sha256sum -c -`，仅在校验成功后继续。Debian/Ubuntu 使用 `sudo apt install ./weroxy-client_0.5.4_amd64.deb`。选择对应的包后，Fedora 使用 `sudo dnf install "./$package"`，CentOS 7 使用 `sudo yum localinstall "./$package"`，Arch 使用 `sudo pacman -U "./$package"`。
 
 包管理器拥有 `/usr/bin/weroxy-client` 与 `/usr/lib/systemd/system/weroxycli.service`。首次安装不启动、不启用服务。安装脚本为调用用户准备受限 Profile；直接 root 安装时，其他用户第一次运行再准备自己的 Profile。
 
@@ -62,18 +62,22 @@ weroxy-client run --config /路径/client.conf
 
 ## 升级
 
-升级前保留旧安装包并备份配置。用系统包管理器安装与服务端配套的客户端包，在 **profile** 核对 Host、Port 和 Key，再选择 **start/restart**。包管理器升级保留配置与开机自启状态。
+升级会重启正在运行的服务，可能中断经此隧道建立的连接。先准备独立管理通道，保留旧安装包，安全备份个人和服务配置目录及关联的密钥文件。
+
+已配置服务时，可运行 `weroxy-client update` 或选择 **Update**。确认后会下载并校验最新正式版和已安装版本的包。原服务运行时，更新器会在启动后等待控制连接恢复，超时会尝试回滚。
+
+也可用系统包管理器直接安装校验过的新版包。原生包原位升级保留配置和开机自启状态，正在运行的服务会重启，停止的服务保持停止。直接安装不执行更新器的健康检查和自动回滚。无需重新填写 Key。仅在需要用个人 Profile 覆盖服务配置时选择 **start/restart**。用 `weroxy-client version` 和 `sudo weroxy-client status --json` 检查版本与连接。
 
 ## 从源码打包
 
 使用 go.mod 锁定的 Go 工具链，在仓库根目录执行：
 
 ```sh
-GO_BIN=/path/to/go WeroxyClient/deploy/package.sh 0.5.2
+GO_BIN=/path/to/go WeroxyClient/deploy/package.sh 0.5.4
 ```
 
-打包工具使用隔离 Docker 容器，运行时无需 Docker。输出为 `dist/client/0.5.2/` 的 deb、RPM、pacman 包、构建基准、源码与发布 SHA-256 清单。架构支持不等于每个系统组合已经实测。
+打包工具使用隔离 Docker 容器，运行时无需 Docker。输出为 `dist/client/0.5.4/` 的 deb、RPM、pacman 包、构建基准、源码与发布 SHA-256 清单。架构支持不等于每个系统组合已经实测。
 
 ## 可选：主机加固
 
-TUI 提供“主机加固”；参数 Enter 使用默认值。也可运行 `weroxy-client harden status --json`、`harden ssh --dry-run`、`harden fail2ban --dry-run`。只有显式确认的 Debian 12 主机配置操作才调用 sudo。默认保留 SSH 登录方式，不修改 UFW；应用后需要第二 SSH 会话确认，否则五分钟自动回滚。详见 `Docs/operations/client-ssh-hardening.md`。该功能不影响穿透的运行时依赖。
+TUI 提供“主机加固”。按 Enter 使用默认值。也可运行 `weroxy-client harden status --json`、`weroxy-client harden ssh --dry-run`、`weroxy-client harden fail2ban --dry-run`。只有显式确认的 Debian 12 主机配置操作才调用 sudo。默认保留 SSH 登录方式，不修改 UFW。应用后需要第二 SSH 会话确认，否则五分钟自动回滚。该功能不影响穿透的运行时依赖。

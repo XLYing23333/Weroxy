@@ -1,15 +1,15 @@
 # Docker deployment
 
-The server release contains a Docker image and the `manage` entry point. The host needs Python 3.10 or later, Docker Engine with Compose, systemd, `ss`, and active UFW on Debian or Ubuntu.
+The server release contains a Docker image and the `manage` entry point. The host needs Python 3.10 or later, Docker Engine with Compose, systemd and `ss`. If UFW is present, it must be active on a Debian-family host. Otherwise manage firewall rules separately.
 
 ## Installation
 
-Download the server archive and `SHA256SUMS` from the [v0.5.2 release](https://github.com/XLYing23333/Weroxy/releases/tag/v0.5.2). In the download directory, verify the archive, extract it, and open the management menu.
+Download the server archive and `SHA256SUMS` from the [v0.5.4 release](https://github.com/XLYing23333/Weroxy/releases/tag/v0.5.4). In the download directory, verify the archive, extract it, and open the management menu.
 
 ```sh
-package=weroxy-server_0.5.2_linux_amd64.release.tar.gz
+package=weroxy-server_0.5.4_linux_amd64.release.tar.gz
 awk -v file="$package" '$2 == file' SHA256SUMS | sha256sum -c - &&
-  sudo install -d -m 700 /opt/weroxy &&
+  sudo mkdir -m 700 /opt/weroxy &&
   sudo tar -xzf "$package" -C /opt/weroxy &&
   sudo /opt/weroxy/manage
 ```

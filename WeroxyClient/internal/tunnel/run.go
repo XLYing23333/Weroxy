@@ -23,9 +23,11 @@ import (
 const (
 	defaultMin      = time.Second
 	defaultMax      = 30 * time.Second
-	defaultPing     = 60 * time.Second
+	defaultPing     = 10 * time.Second
 	defaultHand     = 15 * time.Second
-	defaultIdle     = 180 * time.Second
+	defaultIdle     = 40 * time.Second
+	defaultWrite    = 60 * time.Second
+	defaultHalfIdle = 2 * time.Minute
 	defaultAttempts = 2
 	defaultPending  = 128
 	defaultDrain    = 20 * time.Second
@@ -37,18 +39,20 @@ var ErrRejected = errors.New("weroxy credential or version rejected")
 
 // Options controls one foreground run. Token is the raw 32-byte secret.
 type Options struct {
-	Config       config.Config
-	Token        []byte
-	MinBackoff   time.Duration
-	MaxBackoff   time.Duration
-	PingEvery    time.Duration
-	Handshake    time.Duration
-	ReadIdle     time.Duration
-	DataAttempts int
-	MaxPending   int
-	Drain        time.Duration
-	StatusPath   string
-	Dial         func(ctx context.Context, network, addr string) (net.Conn, error)
+	Config        config.Config
+	Token         []byte
+	MinBackoff    time.Duration
+	MaxBackoff    time.Duration
+	PingEvery     time.Duration
+	Handshake     time.Duration
+	ReadIdle      time.Duration // Maximum time since SYNC or the last matching PONG.
+	WriteTimeout  time.Duration
+	HalfCloseIdle time.Duration
+	DataAttempts  int
+	MaxPending    int
+	Drain         time.Duration
+	StatusPath    string
+	Dial          func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
 // Run dials the server until ctx is cancelled or the credential is rejected.
@@ -70,6 +74,12 @@ func Run(ctx context.Context, opt Options) error {
 	}
 	if opt.ReadIdle <= 0 {
 		opt.ReadIdle = defaultIdle
+	}
+	if opt.WriteTimeout <= 0 {
+		opt.WriteTimeout = defaultWrite
+	}
+	if opt.HalfCloseIdle <= 0 {
+		opt.HalfCloseIdle = defaultHalfIdle
 	}
 	if opt.DataAttempts <= 0 {
 		opt.DataAttempts = defaultAttempts
@@ -199,18 +209,15 @@ func (r *runner) once(ctx context.Context) (bool, error) {
 	pending := make(chan struct{}, r.opt.MaxPending)
 	pendingCtx, cancelPending := context.WithCancel(ctx)
 	defer cancelPending()
-	var stopWrite sync.Once
-	shutdown := func() {
-		stopWrite.Do(func() { close(done) })
-		_ = conn.Close()
-	}
-	go r.writeLoop(conn, send, done)
-	go r.pingLoop(send, done)
+	defer close(done)
+	// A relay may acknowledge TCP writes while its upstream path is dead.
+	// Only a full round trip on this control generation renews the deadline.
+	var probe atomic.Uint64
+	_ = conn.SetReadDeadline(time.Now().Add(r.opt.ReadIdle))
+	go r.writeLoop(conn, send, done, &probe)
 	for {
-		_ = conn.SetReadDeadline(time.Now().Add(r.opt.ReadIdle))
 		frame, err := reader.Next()
 		if err != nil {
-			shutdown()
 			if ctx.Err() != nil {
 				return true, ctx.Err()
 			}
@@ -229,9 +236,12 @@ func (r *runner) once(ctx context.Context) (bool, error) {
 			}
 		case wp.TypePing:
 			r.enqueue(send, done, wp.Frame{Type: wp.TypePong, RequestID: frame.RequestID})
+		case wp.TypePong:
+			if frame.RequestID != 0 && len(frame.Body) == 0 && probe.CompareAndSwap(frame.RequestID, 0) {
+				_ = conn.SetReadDeadline(time.Now().Add(r.opt.ReadIdle))
+			}
 		case wp.TypeError:
 			if err := classify(frame.Body); errors.Is(err, ErrRejected) {
-				shutdown()
 				return true, err
 			}
 		}
@@ -344,6 +354,8 @@ func (r *runner) openData(ctx context.Context, frame wp.Frame, send chan wp.Fram
 		return
 	}
 	defer targetConn.Close()
+	r.track(targetConn)
+	defer r.untrack(targetConn)
 	if writeFrame(conn, wp.Frame{Type: wp.TypeReady, RequestID: 2}) != nil {
 		cancelHandshake()
 		return
@@ -369,32 +381,28 @@ func (r *runner) openData(ctx context.Context, frame wp.Frame, send chan wp.Fram
 	r.splice(targetConn, conn)
 }
 
-func (r *runner) writeLoop(conn net.Conn, send <-chan wp.Frame, done <-chan struct{}) {
-	for {
-		select {
-		case <-done:
-			return
-		case frame := <-send:
-			_ = conn.SetWriteDeadline(time.Now().Add(r.opt.Handshake))
-			if writeFrame(conn, frame) != nil {
-				_ = conn.Close()
-				return
-			}
-		}
-	}
-}
-
-func (r *runner) pingLoop(send chan wp.Frame, done <-chan struct{}) {
+func (r *runner) writeLoop(conn net.Conn, send <-chan wp.Frame, done <-chan struct{}, probe *atomic.Uint64) {
 	ticker := time.NewTicker(r.opt.PingEvery)
 	defer ticker.Stop()
 	var id uint64 = 10
 	for {
+		var frame wp.Frame
 		select {
 		case <-done:
 			return
+		case frame = <-send:
 		case <-ticker.C:
+			// Keep one probe outstanding so delayed replies remain valid.
+			if !probe.CompareAndSwap(0, id) {
+				continue
+			}
+			frame = wp.Frame{Type: wp.TypePing, RequestID: id}
 			id++
-			r.enqueue(send, done, wp.Frame{Type: wp.TypePing, RequestID: id})
+		}
+		_ = conn.SetWriteDeadline(time.Now().Add(r.opt.Handshake))
+		if writeFrame(conn, frame) != nil {
+			_ = conn.Close()
+			return
 		}
 	}
 }
@@ -412,7 +420,11 @@ func (r *runner) dial(ctx context.Context, network, addr string) (net.Conn, erro
 		return r.opt.Dial(ctx, network, addr)
 	}
 	dialer := &net.Dialer{Timeout: r.opt.Handshake}
-	return dialer.DialContext(ctx, network, addr)
+	conn, err := dialer.DialContext(ctx, network, addr)
+	if err == nil {
+		setUserTimeout(conn)
+	}
+	return conn, err
 }
 
 func (r *runner) jitter(wait time.Duration) time.Duration {
@@ -507,41 +519,51 @@ func (r *runner) snapshot() status.Snapshot {
 }
 
 func (r *runner) splice(target, data net.Conn) {
+	var halfClosed atomic.Bool
 	var wg sync.WaitGroup
 	wg.Add(2)
-	copyDir := func(dst, src net.Conn, add func(uint64)) {
+	copyDir := func(dst, src net.Conn, count *atomic.Uint64) {
 		defer wg.Done()
-		n, err := io.Copy(dst, &countReader{r: src, add: add})
-		_ = n
-		closeWrite(dst)
-		if err != nil && !errors.Is(err, io.EOF) {
-			_ = dst.Close()
-			_ = src.Close()
+		// Keep both directions idle indefinitely until the first FIN. Then
+		// allow the response to finish as long as it keeps making progress.
+		w := streamWriter{
+			dst: dst, src: src, count: count, halfClosed: &halfClosed,
+			writeTimeout: r.opt.WriteTimeout, halfCloseIdle: r.opt.HalfCloseIdle,
 		}
+		_, err := io.Copy(w, src)
+		if c, ok := dst.(interface{ CloseWrite() error }); err == nil && ok && c.CloseWrite() == nil {
+			halfClosed.Store(true)
+			if dst.SetReadDeadline(time.Now().Add(r.opt.HalfCloseIdle)) == nil {
+				return
+			}
+		}
+		_ = dst.Close()
+		_ = src.Close()
 	}
-	go copyDir(data, target, func(n uint64) { r.up.Add(n) })
-	go copyDir(target, data, func(n uint64) { r.down.Add(n) })
+	go copyDir(data, target, &r.up)
+	copyDir(target, data, &r.down)
 	wg.Wait()
 }
 
-type countReader struct {
-	r   io.Reader
-	add func(uint64)
+type streamWriter struct {
+	dst, src                    net.Conn
+	count                       *atomic.Uint64
+	halfClosed                  *atomic.Bool
+	writeTimeout, halfCloseIdle time.Duration
 }
 
-func (c *countReader) Read(p []byte) (int, error) {
-	n, err := c.r.Read(p)
-	if n > 0 && c.add != nil {
-		c.add(uint64(n))
+func (w streamWriter) Write(p []byte) (int, error) {
+	if err := w.dst.SetWriteDeadline(time.Now().Add(w.writeTimeout)); err != nil {
+		return 0, err
+	}
+	n, err := w.dst.Write(p)
+	if n > 0 {
+		w.count.Add(uint64(n))
+		if w.halfClosed.Load() {
+			_ = w.src.SetReadDeadline(time.Now().Add(w.halfCloseIdle))
+		}
 	}
 	return n, err
-}
-
-func closeWrite(conn net.Conn) {
-	type halfCloser interface{ CloseWrite() error }
-	if c, ok := conn.(halfCloser); ok {
-		_ = c.CloseWrite()
-	}
 }
 
 func connectionState(err error) string {
