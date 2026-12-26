@@ -6,6 +6,9 @@ import { ApiError, api, type ApplyStatus, type Device, type Forward, type Previe
 import { formatBytes, formatCount as compact } from "../format";
 import { filters } from "../filters";
 import { reasonText } from "../i18n";
+import BanDialog from "../BanDialog.vue";
+import BanExpiry from "../BanExpiry.vue";
+import type { BanTarget } from "../bans";
 import ForwardForm from "../ForwardForm.vue";
 import { policyFields } from "../policyFields";
 import IconButton from "../IconButton.vue";
@@ -95,28 +98,12 @@ const ranked = computed(() => {
 });
 const paged = computed(() => ranked.value.slice(0, listLimit.value));
 const shownForwards = computed(() => (selected.value?.forwards ?? []).slice(0, forwardLimit.value));
-function bannedIP(ip: string) {
-  const rules = selected.value?.rules.filter((rule) => rule.action === "ban") ?? [];
-  const dotted = ip.split(".").map(Number);
-  for (const rule of rules) {
-    const [network, widthText] = rule.cidr.split("/");
-    if (network === ip) return true;
-    const width = Number(widthText);
-    const octets = network.split(".").map(Number);
-    if (dotted.length === 4 && octets.length === 4 && Number.isInteger(width) && width >= 0 && width <= 32 &&
-      [...dotted, ...octets].every((part) => Number.isInteger(part) && part >= 0 && part <= 255)) {
-      const mask = width === 0 ? 0 : (0xffffffff << (32 - width)) >>> 0;
-      const address = dotted.reduce((value, part) => ((value << 8) | part) >>> 0, 0);
-      const base = octets.reduce((value, part) => ((value << 8) | part) >>> 0, 0);
-      if ((address & mask) === (base & mask)) return true;
-    }
-    if ((width === 128 || width === 32) && network === ip) return true;
-  }
-  return false;
-}
-const visibleVisitors = computed(() => visitors.value.filter((row) => !bannedIP(row.ip)));
+const globalBans = ref<Device["rules"]>([]);
+const bannedIPs = ref(new Set<string>());
+const visibleVisitors = computed(() => visitors.value.filter(row => !bannedIPs.value.has(row.ip)));
 const shownVisitors = computed(() => visibleVisitors.value.slice(0, visitorLimit.value));
-const shownBans = computed(() => (selected.value?.rules.filter((rule) => rule.action === "ban") ?? []).slice(0, banLimit.value));
+const allBans = computed(() => (selected.value?.rules.filter(rule => rule.action === "ban") ?? []).concat(globalBans.value));
+const shownBans = computed(() => allBans.value.slice(0, banLimit.value));
 const freshPreview = computed(() => preview.value !== null && previewKey.value === forwardKey());
 const usedPorts = computed(() => {
   const ports = new Set<number>();
@@ -294,16 +281,22 @@ const policyTitle = computed(() => t(policyScope.value === "device" ? "devicePol
 const policyInputs = ref<Record<string, string>>({});
 const scopedCIDR = ref("");
 const scopedAction = ref("ban");
-const scopedMinutes = ref(30);
+const allowMinutes = ref(30);
+const banTarget = ref<BanTarget | null>(null);
+const banDefault = ref<number | null>(null);
 const scopedBusy = ref(false);
 const scopedRules = computed(() => selected.value?.rules.filter(rule => rule.scope === policyScope.value && (policyScope.value === "device" || rule.listen === policyForward.value?.listen)) ?? []);
 function changeScopedRule(remove?: Device["rules"][number]) {
  if(!selected.value || scopedBusy.value || (policyScope.value === "forward" && !policyForward.value)) return;
- if(!remove && (!scopedCIDR.value.trim() || !Number.isInteger(scopedMinutes.value) || scopedMinutes.value < 1 || scopedMinutes.value > 1440)) {
+ if (!remove && scopedAction.value === "ban" && scopedCIDR.value.trim()) {
+   banTarget.value = { scope: policyScope.value, device: selected.value.name, listen: policyForward.value?.listen ?? "", cidr: scopedCIDR.value.trim() };
+   return;
+ }
+ if(!remove && (!scopedCIDR.value.trim() || !Number.isInteger(allowMinutes.value) || allowMinutes.value < 1 || allowMinutes.value > 1440)) {
   notify({title:policyTitle.value,message:t(reasonText("invalid")),tone:"error"});return;
  }
  const body = remove ? {scope:remove.scope,device:selected.value.name,listen:remove.listen,cidr:remove.cidr,action:remove.action}
- : {scope:policyScope.value,device:selected.value.name,listen:policyForward.value?.listen ?? "",cidr:scopedCIDR.value.trim(),action:scopedAction.value,ttl_sec:scopedMinutes.value*60};
+ : {scope:policyScope.value,device:selected.value.name,listen:policyForward.value?.listen ?? "",cidr:scopedCIDR.value.trim(),action:scopedAction.value,ttl_sec:allowMinutes.value*60};
  confirm(policyTitle.value, `${body.cidr} · ${t("scopedAccessImpact")}`, async () => {
   if(scopedBusy.value) return;
   scopedBusy.value = true;
@@ -394,7 +387,7 @@ let loadGeneration = 0;
 async function load(signal?: AbortSignal) {
   const generation = ++loadGeneration;
   const [list, settings] = await Promise.all([
-    api<{ devices: Device[] }>("/api/v1/devices", {signal}),
+    api<{ devices: Device[] }>("/api/v1/devices?local_rules=1", {signal}),
     api<Settings>("/api/v1/settings", {signal}),
   ]);
   if (signal?.aborted || generation !== loadGeneration || connectionDisposed) return;
@@ -404,11 +397,14 @@ async function load(signal?: AbortSignal) {
   poolLast.value = settings.pool.forward_last;
   hostOccupied.value = settings.pool.unavailable_forward ?? [];
   productDefaults.value = settings.defaults;
+  banDefault.value = settings.bans.default_sec;
   devices.value = list.devices;
   if (selected.value) {
     const device = selected.value;
-    const seen = await api<{ visitors: typeof visitors.value; next_cursor: string }>("/api/v1/devices/visitors?protocol=" + selected.value.protocol + "&device=" + encodeURIComponent(device.name)+"&cursor="+encodeURIComponent(visitorCursor.value), {signal});
+    const seen = await api<{ visitors: typeof visitors.value; next_cursor: string; banned_ips: string[]; global_bans: Device["rules"] }>("/api/v1/devices/visitors?protocol=" + selected.value.protocol + "&device=" + encodeURIComponent(device.name)+"&cursor="+encodeURIComponent(visitorCursor.value), {signal});
     if (signal?.aborted || generation !== loadGeneration || selected.value?.name !== device.name || connectionDisposed) return;
+    bannedIPs.value = new Set(seen.banned_ips);
+    globalBans.value = seen.global_bans;
     visitors.value = seen.visitors || [];
     visitorNext.value = seen.next_cursor || "";
   } else {
@@ -658,6 +654,7 @@ async function saveForward() {
 
 watch(() => selected.value?.name, (name, previous) => {
   if (name === previous) return;
+  banTarget.value = null;
   editOpen.value = false;
   renameOpen.value = false;
   connectionRequest?.abort();
@@ -723,29 +720,30 @@ function onLazy(table: { $el?: HTMLElement } | null, section: "list" | "forward"
   if (wrap.scrollTop + wrap.clientHeight >= wrap.scrollHeight - 40) grow({ list: listLimit, forward: forwardLimit, visitor: visitorLimit, ban: banLimit }[section], total);
 }
 
-async function banMany() {
+function hostCIDR(ip: string) {
+  return ip + (ip.includes(":") ? "/128" : "/32");
+}
+
+function banMany() {
   const device = selected.value;
   const rows = pickedVisitors.value.filter(row => visibleVisitors.value.some(v => v.ip === row.ip));
-  if (!device || rows.length === 0) return;
-  try {
-    for (const row of rows) {
-      const cidr = row.ip.includes(":") ? row.ip + "/128" : row.ip + "/32";
-      await write("/api/v1/bans", { scope: "device", device: device.name, listen: "", cidr, action: "ban" });
-    }
-    const count = rows.length;
-    visitorTable.value?.clearSelection();
-    pickedVisitors.value = [];
-    mark("saved", t("noticeBatchBanned"), String(count));
-    await load();
-    refreshViews();
-  } catch (err) {
-    fail(err, t("noticeActionFailed"));
-  }
+  if (!device || !rows.length) return;
+  banTarget.value = { scope: "device", device: device.name, cidrs: rows.map(row => hostCIDR(row.ip)) };
+}
+
+async function banSaved(status: string) {
+  const target = banTarget.value;
+  banTarget.value = null;
+  scopedCIDR.value = "";
+  visitorTable.value?.clearSelection();
+  pickedVisitors.value = [];
+  mark(status, t(target?.cidrs ? "noticeBatchBanned" : "noticeBanned"), target?.cidr ?? String(target?.cidrs?.length));
+  wake();
 }
 
 async function unbanMany() {
   const device = selected.value;
-  const rows = pickedBans.value.filter(row => device?.rules.some(v => v.scope === row.scope && v.listen === row.listen && v.cidr === row.cidr && v.action === "ban"));
+  const rows = pickedBans.value.filter(row => row.scope !== "global" && device?.rules.some(v => v.scope === row.scope && v.listen === row.listen && v.cidr === row.cidr && v.action === "ban"));
   if (!device || rows.length === 0) return;
   try {
     for (const rule of rows) {
@@ -769,28 +767,11 @@ async function unbanMany() {
 }
 
 function banVisitor(ip: string) {
-  if (!selected.value) return;
-  const cidr = ip.includes(":") ? ip + "/128" : ip + "/32";
-  confirm(t("ban"), cidr, async () => {
-    try {
-      const saved = await write<{ status?: string }>("/api/v1/bans", {
-        scope: "device",
-        device: selected.value?.name,
-        listen: "",
-        cidr,
-        action: "ban",
-      });
-      mark(saved.status || "saved", t("noticeBanned"), cidr);
-      await load();
-      refreshViews();
-    } catch (err) {
-      fail(err, t("noticeActionFailed"));
-    }
-  });
+  if (selected.value) banTarget.value = { scope: "device", device: selected.value.name, cidr: hostCIDR(ip) };
 }
 
 function removeBan(rule: Device["rules"][number]) {
-  if (!selected.value) return;
+  if (!selected.value || rule.scope === "global") return;
   confirm(t("unban"), rule.cidr, async () => {
     try {
       const saved = await write<{ status?: string }>("/api/v1/bans/delete", {
@@ -1014,13 +995,13 @@ async function saveEdit() {
             <el-form label-position="top" @submit.prevent="changeScopedRule()">
               <el-form-item label="CIDR"><el-input v-model="scopedCIDR" placeholder="192.0.2.0/24" /></el-form-item>
               <el-form-item :label="t('auditAction')"><el-select v-model="scopedAction"><el-option value="ban" :label="t('globalRuleBan')" /><el-option value="allow" :label="t('globalRuleAllow')" /></el-select></el-form-item>
-              <el-form-item :label="t('globalRuleMinutes')"><el-input-number v-model="scopedMinutes" :min="1" :max="1440" :precision="0" /></el-form-item>
+              <el-form-item v-if="scopedAction === 'allow'" :label="t('globalRuleMinutes')"><el-input-number v-model="allowMinutes" :min="1" :max="1440" :precision="0" /></el-form-item>
               <el-button native-type="submit" type="primary" :loading="scopedBusy">{{ t("add") }}</el-button>
             </el-form>
             <el-table :data="scopedRules" size="small" max-height="300">
               <el-table-column prop="cidr" label="CIDR" min-width="130" />
               <el-table-column :label="t('auditAction')"><template #default="scope">{{ t(scope.row.action === 'ban' ? 'globalRuleBan' : 'globalRuleAllow') }}</template></el-table-column>
-              <el-table-column :label="t('sessionExpires')" min-width="150"><template #default="scope">{{ scope.row.expires_at ? new Date(scope.row.expires_at).toLocaleString() : '—' }}</template></el-table-column>
+              <el-table-column :label="t('sessionExpires')" min-width="150"><template #default="scope"><BanExpiry :expires="scope.row.expires_at" /></template></el-table-column>
               <el-table-column><template #default="scope"><el-button text :disabled="scopedBusy" @click="changeScopedRule(scope.row)">{{ t("remove") }}</el-button></template></el-table-column>
             </el-table>
           </el-drawer>
@@ -1181,21 +1162,27 @@ async function saveEdit() {
           </section>
           <section class="form-block">
             <header class="management-head"><h3>{{ t("bannedDevices") }}</h3><el-button :disabled="pickedBans.length === 0" @click="unbanMany">{{ t("batchUnban") }}</el-button></header>
-            <el-table ref="banTable" :row-key="banRowKey" :data="shownBans" height="100%" @selection-change="pickedBans = $event" @scroll="onLazy(banTable, 'ban', selected.rules.filter((rule) => rule.action === 'ban').length)">
-              <el-table-column type="selection" width="42" reserve-selection />
+            <el-table ref="banTable" :row-key="banRowKey" :data="shownBans" height="100%" @selection-change="pickedBans = $event" @scroll="onLazy(banTable, 'ban', allBans.length)">
+              <el-table-column type="selection" width="42" reserve-selection :selectable="(row: { scope: string }) => row.scope !== 'global'" />
               <el-table-column prop="cidr" label="IP" min-width="118" show-overflow-tooltip />
-              <el-table-column prop="scope" :label="t('mode')" min-width="95" />
-              <el-table-column prop="listen" :label="t('listen')" width="72" />
+              <el-table-column :label="t('banScope')" min-width="106">
+                <template #default="{ row }">{{ t("banScope_" + row.scope) }}<br />{{ row.listen }}</template>
+              </el-table-column>
+              <el-table-column :label="t('sessionExpires')" min-width="168">
+                <template #default="{ row }"><BanExpiry :expires="row.expires_at" /></template>
+              </el-table-column>
+              <el-table-column prop="reason" :label="t('banReasonShort')" min-width="96" show-overflow-tooltip />
               <el-table-column :label="t('actions')" fixed="right" width="94" align="right">
                 <template #default="{ row }">
                   <span class="row-actions">
-                    <el-button class="unban-action" type="success" plain size="small" @click.stop="removeBan(row)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0a3 3 0 0 0-3 3v3H4a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2H6V3a2 2 0 0 1 4 0h1a3 3 0 0 0-3-3M4 7h8a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1"/></svg>{{ t("unban") }}</el-button>
+                    <router-link v-if="row.scope === 'global'" to="/settings">{{ t("settings") }}</router-link>
+                    <el-button v-else class="unban-action" type="success" plain size="small" @click.stop="removeBan(row)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0a3 3 0 0 0-3 3v3H4a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2H6V3a2 2 0 0 1 4 0h1a3 3 0 0 0-3-3M4 7h8a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1"/></svg>{{ t("unban") }}</el-button>
                   </span>
                 </template>
               </el-table-column>
               <template #empty><el-empty :description="t('empty')" /></template>
             </el-table>
-            <el-button v-if="banLimit < selected.rules.filter(rule => rule.action === 'ban').length" @click="banLimit += 16">{{ t("loadMore") }}</el-button>
+            <el-button v-if="banLimit < allBans.length" @click="banLimit += 16">{{ t("loadMore") }}</el-button>
           </section>
         </div>
 
@@ -1211,6 +1198,7 @@ async function saveEdit() {
     <el-button v-if="stale" @click="wake">{{ t("refresh") }}</el-button>
   </main>
 
+  <BanDialog v-if="banTarget" :target="banTarget" :initial="banDefault" @cancel="banTarget = null" @saved="banSaved" />
   <el-dialog v-model="renameOpen" :title="t('rename')" width="min(420px, calc(100vw - 24px))"><el-form @submit.prevent="saveRename"><el-form-item :label="t('name')"><el-input v-model="renameName" maxlength="64" /></el-form-item><div class="form-actions"><el-button @click="renameOpen=false">{{ t('cancel') }}</el-button><el-button native-type="submit" type="primary" :loading="renameBusy">{{ t('save') }}</el-button></div></el-form></el-dialog>
   <el-dialog v-model="editOpen" :title="t('editForward')" width="min(940px, calc(100vw - 24px))" @closed="cancelEdit"><ForwardForm v-model:port="editDraft.port" v-model:target="editDraft.target" v-model:source-mode="editDraft.sourceMode" v-model:source-text="editDraft.sourceText" title="" :editing="false" :busy="actionBusy || previewBusy" :available-ports="editPorts" :pool-enabled="poolEnabled" :port-hint="editHint" :port-valid="editValid" :presets="presets" :labels="{publicPort:t('publicPort'),lanAddress:t('lanAddress'),add:t('save'),create:t('newForward'),preset:t('preset')}" @preset="editPreset" @save="saveEdit"><template v-if="selected?.protocol === 'weroxy'"><el-form-item :label="t('dataPortPolicy')"><el-select v-model="editDraft.mode"><el-option value="shared" :label="t('shared')"/><el-option value="exclusive" :label="t('exclusive')"/></el-select></el-form-item><el-form-item :label="t('minPorts')"><el-input-number v-model="editDraft.min" :min="1" :max="editDraft.preferred"/></el-form-item><el-form-item :label="t('preferredPorts')"><el-input-number v-model="editDraft.preferred" :min="editDraft.min" :max="editDraft.max"/></el-form-item><el-form-item :label="t('maxPorts')"><el-input-number v-model="editDraft.max" :min="editDraft.preferred" :max="200"/></el-form-item></template></ForwardForm></el-dialog>
   <el-dialog :model-value="ask !== null" :title="ask?.title" width="min(460px, calc(100vw - 24px))" @close="ask = null">

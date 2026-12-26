@@ -41,7 +41,7 @@ func TestMigrationPragmasAndBootstrap(t *testing.T) {
 	if err := db.QueryRow(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&count); err != nil {
 		t.Fatal(err)
 	}
-	if count != 44 {
+	if count != 45 {
 		t.Fatalf("migrations=%d", count)
 	}
 	var applied string

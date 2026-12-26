@@ -23,16 +23,16 @@ The server includes the web interface and stores its configuration and traffic s
 
 ## Downloads
 
-[v0.5.4 release](https://github.com/XLYing23333/Weroxy/releases/tag/v0.5.4) · [SHA256SUMS](https://github.com/XLYing23333/Weroxy/releases/download/v0.5.4/SHA256SUMS)
+[v0.5.5 release](https://github.com/XLYing23333/Weroxy/releases/tag/v0.5.5) · [SHA256SUMS](https://github.com/XLYing23333/Weroxy/releases/download/v0.5.5/SHA256SUMS)
 
-For new installations, use the same release on both ends. You can upgrade the client to v0.5.4 while keeping WeroxyServer v0.5.2. Only the server requires Docker at runtime.
+For new installations, use the same release on both ends. WeroxyServer v0.5.5 works with WeroxyClient v0.5.4. The ban controls require only a server upgrade. Only the server requires Docker at runtime.
 
 | Component | Linux platform | Download |
 | --- | --- | --- |
-| WeroxyServer | amd64, Docker image and management menu | [Server archive](https://github.com/XLYing23333/Weroxy/releases/download/v0.5.4/weroxy-server_0.5.4_linux_amd64.release.tar.gz) |
-| WeroxyClient | Debian / Ubuntu | [amd64 .deb](https://github.com/XLYing23333/Weroxy/releases/download/v0.5.4/weroxy-client_0.5.4_amd64.deb) · [arm64 .deb](https://github.com/XLYing23333/Weroxy/releases/download/v0.5.4/weroxy-client_0.5.4_arm64.deb) |
-| WeroxyClient | RPM-based Linux | [x86_64 .rpm](https://github.com/XLYing23333/Weroxy/releases/download/v0.5.4/weroxy-client-0.5.4-1.x86_64.rpm) · [aarch64 .rpm](https://github.com/XLYing23333/Weroxy/releases/download/v0.5.4/weroxy-client-0.5.4-1.aarch64.rpm) |
-| WeroxyClient | Arch Linux | [x86_64 pacman package](https://github.com/XLYing23333/Weroxy/releases/download/v0.5.4/weroxy-client-0.5.4-1-x86_64.pkg.tar.zst) |
+| WeroxyServer | amd64, Docker image and management menu | [Server archive](https://github.com/XLYing23333/Weroxy/releases/download/v0.5.5/weroxy-server_0.5.5_linux_amd64.release.tar.gz) |
+| WeroxyClient | Debian / Ubuntu | [amd64 .deb](https://github.com/XLYing23333/Weroxy/releases/download/v0.5.5/weroxy-client_0.5.5_amd64.deb) · [arm64 .deb](https://github.com/XLYing23333/Weroxy/releases/download/v0.5.5/weroxy-client_0.5.5_arm64.deb) |
+| WeroxyClient | RPM-based Linux | [x86_64 .rpm](https://github.com/XLYing23333/Weroxy/releases/download/v0.5.5/weroxy-client-0.5.5-1.x86_64.rpm) · [aarch64 .rpm](https://github.com/XLYing23333/Weroxy/releases/download/v0.5.5/weroxy-client-0.5.5-1.aarch64.rpm) |
+| WeroxyClient | Arch Linux | [x86_64 pacman package](https://github.com/XLYing23333/Weroxy/releases/download/v0.5.5/weroxy-client-0.5.5-1-x86_64.pkg.tar.zst) |
 
 ## Quick Start
 
@@ -45,8 +45,8 @@ For a fresh deployment, paste this block to download and verify the server packa
 ```sh
 (
   set -e
-  release=https://github.com/XLYing23333/Weroxy/releases/download/v0.5.4
-  package=weroxy-server_0.5.4_linux_amd64.release.tar.gz
+  release=https://github.com/XLYing23333/Weroxy/releases/download/v0.5.5
+  package=weroxy-server_0.5.5_linux_amd64.release.tar.gz
   download_dir=$(mktemp -d)
   trap 'rm -rf -- "$download_dir"' EXIT
   cd "$download_dir"
@@ -79,8 +79,8 @@ On Debian or Ubuntu with systemd (amd64 or arm64), run this block in a terminal.
 ```sh
 (
   set -e
-  release=https://github.com/XLYing23333/Weroxy/releases/download/v0.5.4
-  package="weroxy-client_0.5.4_$(dpkg --print-architecture).deb"
+  release=https://github.com/XLYing23333/Weroxy/releases/download/v0.5.5
+  package="weroxy-client_0.5.5_$(dpkg --print-architecture).deb"
   download_dir=$(mktemp -d)
   trap 'rm -rf -- "$download_dir"' EXIT
   cd "$download_dir"
@@ -119,9 +119,18 @@ weroxy-client version
 sudo weroxy-client status --json
 ```
 
-To install v0.5.4 specifically, rerun the Debian / Ubuntu installation block above. An in-place APT upgrade preserves the service configuration and autostart setting. It restarts an active service and leaves a stopped service stopped. APT skips the connection check and automatic rollback. Press `q` to exit the menu. Use **start/restart** only when you intend to overwrite the service configuration with your personal profile.
+To install v0.5.5 specifically, rerun the Debian / Ubuntu installation block above. An in-place APT upgrade preserves the service configuration and autostart setting. It restarts an active service and leaves a stopped service stopped. APT skips the connection check and automatic rollback. Press `q` to exit the menu. Use **start/restart** only when you intend to overwrite the service configuration with your personal profile.
 
-**Server** upgrades use **Update** in `sudo /opt/weroxy/manage`. Stop the service and back up the entire `deploy/data/` directory and deployment configuration first. Keep the fresh-install commands separate from an existing deployment. See the [Docker deployment guide](WeroxyServer/deploy/docker/README.md).
+**Server** updates interrupt connections. For an existing managed deployment, arrange independent access and stop the service with `sudo /opt/weroxy/manage stop`. Securely back up all of `deploy/data/` including keys, the deployment configuration and the old package. Archive any previous `.update-previous/` and `deploy/rollback-data/` outside the installation directory. Keep the existing container and its port mappings.
+
+Run **Update** in the management menu or use the commands below to install the latest stable release. Confirm the version before proceeding. Check the published ports, device state and an actual forward afterwards. See the [Docker deployment guide](WeroxyServer/deploy/docker/README.md).
+
+```sh
+sudo /opt/weroxy/manage update
+sudo /opt/weroxy/manage status
+```
+
+Migration 45 preserves device mappings and existing ban deadlines. Expired bans stay inactive. To roll back, restore the matching offline data snapshot with the previous version.
 
 ### Connection recovery
 
@@ -136,6 +145,14 @@ The client limits each data write to 60 seconds. After one side closes its write
 | **Dashboard** | Check which devices are online and inspect active sessions and traffic by device. |
 | **Config** | Add devices, edit public ports and LAN targets, and restrict incoming connections by source network. Device and forward rules inherit global bans. |
 | **Settings** | Choose shared or exclusive data ports for new forwards and check which ports the host publishes. Enabling Quick List makes device names and public ports visible at `/list` without signing in. |
+
+### Source bans and login protection
+
+**Manual bans default to permanent.** In **Settings → Ban**, change the default for future bans or add a global IP address or CIDR. In **Config**, select one or more visitors on a device or add a network in the device or forward policy. Choose 30 minutes, 1 hour, 24 hours, 7 days, 30 days, permanent, or a custom duration from 1 minute to 365 days. Enter an optional reason. A batch accepts up to 256 addresses and succeeds or fails as a whole.
+
+- Rules apply to new visitor connections. If the range includes your management source IP, review the warning before confirming. Behind a reverse proxy, [configure trusted peers](WeroxyServer/deploy/docker/README.md) and overwrite `X-Forwarded-For` with a single verified client IP.
+- Active rules show time remaining and local expiry time. Remove a ban at the scope where you created it. **Settings → Ban → Ban history** keeps the latest 4,096 events, including additions, removals and expirations. Search by IP, device, port or reason.
+- **Extend limits for repeated login failures** is off by default. Only verified wrong passwords for the same administrator and IP count toward escalation. Reaching the threshold again within seven days after a limit expires multiplies the next limit by 2–10, up to two increases and 30 days total per limit. A successful login clears that pair’s counter. Counters live in memory. TCP connections, short sessions and forwarded SSH logins never count.
 
 ## Documentation
 

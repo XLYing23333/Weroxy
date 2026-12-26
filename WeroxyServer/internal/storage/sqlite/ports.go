@@ -48,14 +48,15 @@ type PolicyValues struct {
 
 // AccessRule is a ban or an allow.
 type AccessRule struct {
-	Scope        string
-	Key          string
-	Action       string
-	CIDR         string
-	ExpiresAt    *time.Time
-	KernelStatus string
-	RetryCount   int
-	Generation   int64
+	Scope                     string
+	Key                       string
+	Action                    string
+	CIDR                      string
+	ExpiresAt                 *time.Time
+	Source, Reason, CreatedAt string
+	KernelStatus              string
+	RetryCount                int
+	Generation                int64
 }
 
 // SetPortPool stores an enabled range. Ordinary allocation will not use the reserved tail.
@@ -212,11 +213,28 @@ func (db *DB) ListPolicies(ctx context.Context) (map[string]PolicyValues, error)
 
 // AddAccessRule stores a ban or an allow. The CIDR must parse.
 func (db *DB) AddAccessRule(ctx context.Context, rule AccessRule) error {
-	cidr, err := canonicalAccessCIDR(rule.CIDR)
-	if err != nil {
-		return err
+	return db.AddAccessRules(ctx, rule, []string{rule.CIDR})
+}
+
+// AddAccessRules shares validation, an expiry and one transaction across a
+// bounded set of source networks. An equivalent CIDR rejects the whole batch.
+func (db *DB) AddAccessRules(ctx context.Context, rule AccessRule, cidrs []string) error {
+	if len(cidrs) == 0 || len(cidrs) > 256 {
+		return ErrPortRange
 	}
-	rule.CIDR = cidr
+	pending := make(map[string]bool, len(cidrs))
+	networks := make([]string, 0, len(cidrs))
+	for _, raw := range cidrs {
+		cidr, err := canonicalAccessCIDR(raw)
+		if err != nil {
+			return err
+		}
+		if pending[cidr] {
+			return ErrAccessRuleExists
+		}
+		pending[cidr] = true
+		networks = append(networks, cidr)
+	}
 	if rule.Scope != "global" && rule.Scope != "device" && rule.Scope != "forward" {
 		return ErrPortRange
 	}
@@ -226,7 +244,11 @@ func (db *DB) AddAccessRule(ctx context.Context, rule AccessRule) error {
 	if rule.Action != "ban" && rule.Action != "allow" {
 		return ErrPortRange
 	}
-	if rule.ExpiresAt != nil && (!rule.ExpiresAt.After(time.Now()) || rule.ExpiresAt.After(time.Now().Add(24*time.Hour))) {
+	maxTTL := MaxBanSeconds * time.Second
+	if rule.Action == "allow" {
+		maxTTL = 24 * time.Hour
+	}
+	if rule.ExpiresAt != nil && (!rule.ExpiresAt.After(time.Now()) || rule.ExpiresAt.After(time.Now().Add(maxTTL))) {
 		return ErrPortRange
 	}
 	return db.Do(ctx, func(tx *sql.Tx) error {
@@ -242,7 +264,7 @@ func (db *DB) AddAccessRule(ctx context.Context, rule AccessRule) error {
 				return err
 			}
 			canonical, err := canonicalAccessCIDR(existing)
-			if err == nil && canonical == rule.CIDR {
+			if err == nil && pending[canonical] {
 				rows.Close()
 				return ErrAccessRuleExists
 			}
@@ -256,22 +278,34 @@ func (db *DB) AddAccessRule(ctx context.Context, rule AccessRule) error {
 		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM access_rules`).Scan(&count); err != nil {
 			return err
 		}
-		if count >= 4096 {
+		if count+len(networks) > 4096 {
 			return ErrPortRange
 		}
 		var expiry any
 		if rule.ExpiresAt != nil {
 			expiry = rule.ExpiresAt.UTC().Format(time.RFC3339Nano)
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO access_rules(scope, scope_key, action, cidr, created_at, expires_at, kernel_status) VALUES (?, ?, ?, ?, ?, ?, 'unsupported')`,
-			rule.Scope, rule.Key, rule.Action, rule.CIDR, time.Now().UTC().Format(time.RFC3339Nano), expiry)
+		if rule.Source == "" {
+			rule.Source = "cli"
+		}
+		if len(rule.Source) > 24 || len(rule.Reason) > 640 {
+			return ErrPortRange
+		}
+		created := time.Now().UTC().Format(time.RFC3339Nano)
+		for _, cidr := range networks {
+			_, err = tx.ExecContext(ctx, `INSERT INTO access_rules(scope,scope_key,action,cidr,created_at,expires_at,kernel_status,source,reason)
+           VALUES (?,?,?,?,?,?,'unsupported',?,?)`, rule.Scope, rule.Key, rule.Action, cidr, created, expiry, rule.Source, rule.Reason)
+			if err != nil {
+				return err
+			}
+		}
 		return err
 	})
 }
 
 // ListAccessRules reads bans and allows.
 func (db *DB) ListAccessRules(ctx context.Context) ([]AccessRule, error) {
-	rows, err := db.QueryRows(ctx, `SELECT scope, scope_key, action, cidr, expires_at, kernel_status, kernel_retry_count, policy_generation
+	rows, err := db.QueryRows(ctx, `SELECT scope, scope_key, action, cidr, expires_at, kernel_status, kernel_retry_count, policy_generation,source,reason,created_at
 		FROM access_rules WHERE expires_at IS NULL OR expires_at > ? ORDER BY id`, time.Now().UTC().Format(time.RFC3339Nano))
 	if err != nil {
 		return nil, err
@@ -281,7 +315,7 @@ func (db *DB) ListAccessRules(ctx context.Context) ([]AccessRule, error) {
 	for rows.Next() {
 		var rule AccessRule
 		var expiry sql.NullString
-		if err := rows.Scan(&rule.Scope, &rule.Key, &rule.Action, &rule.CIDR, &expiry, &rule.KernelStatus, &rule.RetryCount, &rule.Generation); err != nil {
+		if err := rows.Scan(&rule.Scope, &rule.Key, &rule.Action, &rule.CIDR, &expiry, &rule.KernelStatus, &rule.RetryCount, &rule.Generation, &rule.Source, &rule.Reason, &rule.CreatedAt); err != nil {
 			return nil, err
 		}
 		if expiry.Valid {
@@ -302,7 +336,11 @@ func (db *DB) ExpireAccessRules(ctx context.Context, now time.Time) (int64, erro
 	var removed int64
 	err := db.Do(ctx, func(tx *sql.Tx) error {
 		stamp := now.UTC().Format(time.RFC3339Nano)
-		result, err := tx.ExecContext(ctx, `DELETE FROM access_rules WHERE expires_at IS NOT NULL AND expires_at <= ?`, stamp)
+		const elapsed = "expires_at IS NOT NULL AND expires_at <= ?"
+		if err := archiveBans(ctx, tx, "expired", stamp, elapsed, stamp); err != nil {
+			return err
+		}
+		result, err := tx.ExecContext(ctx, "DELETE FROM access_rules WHERE "+elapsed, stamp)
 		if err != nil {
 			return err
 		}
@@ -361,7 +399,11 @@ func (db *DB) DeleteAccessRule(ctx context.Context, rule AccessRule) error {
 		if len(ids) == 0 {
 			return ErrWeroxyNotFound
 		}
-		_, err = tx.ExecContext(ctx, `DELETE FROM access_rules WHERE id IN (`+strings.Join(placeholders, ",")+`)`, ids...)
+		predicate := "id IN (" + strings.Join(placeholders, ",") + ")"
+		if err := archiveBans(ctx, tx, "removed", time.Now().UTC().Format(time.RFC3339Nano), predicate, ids...); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, "DELETE FROM access_rules WHERE "+predicate, ids...)
 		return err
 	})
 }
@@ -747,11 +789,13 @@ func ForwardKey(device, listen string) string {
 
 func deleteDeviceAccess(ctx context.Context, tx *sql.Tx, name string) error {
 	prefix := name + "|"
+	const predicate = `(scope = 'device' AND scope_key = ?)
+			   OR (scope = 'forward' AND substr(scope_key, 1, length(?)) = ?)`
+	if err := archiveBans(ctx, tx, "device_deleted", time.Now().UTC().Format(time.RFC3339Nano), predicate, name, prefix, prefix); err != nil {
+		return err
+	}
 	for _, table := range []string{"access_policies", "access_rules"} {
-		_, err := tx.ExecContext(ctx, `
-			DELETE FROM `+table+`
-			WHERE (scope = 'device' AND scope_key = ?)
-			   OR (scope = 'forward' AND substr(scope_key, 1, length(?)) = ?)`,
+		_, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE "+predicate,
 			name, prefix, prefix)
 		if err != nil {
 			return err

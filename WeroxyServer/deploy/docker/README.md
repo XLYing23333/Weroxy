@@ -4,10 +4,10 @@ The server release contains a Docker image and the `manage` entry point. The hos
 
 ## Installation
 
-Download the server archive and `SHA256SUMS` from the [v0.5.4 release](https://github.com/XLYing23333/Weroxy/releases/tag/v0.5.4). In the download directory, verify the archive, extract it, and open the management menu.
+Download the server archive and `SHA256SUMS` from the [v0.5.5 release](https://github.com/XLYing23333/Weroxy/releases/tag/v0.5.5). In the download directory, verify the archive, extract it, and open the management menu.
 
 ```sh
-package=weroxy-server_0.5.4_linux_amd64.release.tar.gz
+package=weroxy-server_0.5.5_linux_amd64.release.tar.gz
 awk -v file="$package" '$2 == file' SHA256SUMS | sha256sum -c - &&
   sudo mkdir -m 700 /opt/weroxy &&
   sudo tar -xzf "$package" -C /opt/weroxy &&
@@ -41,6 +41,7 @@ sudo /opt/weroxy/manage status
 sudo /opt/weroxy/manage start
 sudo /opt/weroxy/manage stop
 sudo /opt/weroxy/manage restart
+sudo /opt/weroxy/manage update
 sudo /opt/weroxy/manage reset-password --username YOUR_USERNAME
 sudo /opt/weroxy/manage uninstall
 ```
@@ -50,5 +51,9 @@ Uninstall removes the deployment's containers and tasks while retaining data. Pa
 ## Backup and recovery
 
 Stop the service and securely back up the complete `deploy/data` directory and deployment configuration before upgrading. The data directory includes encryption material needed to recover device credentials; a SQLite-only backup is insufficient. Keep a verified package available for recovery. The deployment manager also provides offline backup, upgrade, and rollback operations.
+
+For an existing installation, keep the stopped container. Archive prior `.update-previous/` and `deploy/rollback-data/` directories outside the installation before running `sudo /opt/weroxy/manage update`. The manager verifies the latest stable package, snapshots the offline data, preserves published ports and checks the running version. Reopen the menu after the update. If recovery is needed, pair the previous package with its own data snapshot.
+
+Migration 45 keeps existing deadlines and adds source, reason and a history of up to 4,096 events. Web bans with no specified duration use the configured default, initially permanent. An explicit `permanent: true` overrides a timed default. For timed bans use `ttl_sec` from 60 to 31,536,000. Expired rules remain inactive.
 
 Database migration 43 retains the 65,536 most recently seen visitor identities across the server. Each identity consists of a protocol, device ID, and source IP. Upgrading a larger database removes older visitor details and their checkpoints. Device, forward, and server traffic totals are stored independently.

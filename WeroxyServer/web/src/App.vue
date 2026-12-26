@@ -48,7 +48,7 @@ function toggleConfig() {
 
 async function loadNav() {
   if (!signedIn.value) return;
-  const list = await api<{ devices: Device[] }>("/api/v1/devices");
+  const list = await api<{ devices: Device[] }>("/api/v1/devices?local_rules=1");
   devices.value = list.devices;
 }
 

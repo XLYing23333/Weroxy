@@ -59,7 +59,7 @@ func (a *api) login(w http.ResponseWriter, r *http.Request) {
 		ok, verifyErr = a.pass.Verify([]byte(body.Password), hash)
 	}
 	if err != nil || verifyErr != nil || !ok {
-		a.loginGuard.fail(body.Username, r.RemoteAddr)
+		a.loginFailure(r, body.Username, err == nil && verifyErr == nil && !ok)
 		_ = a.db.RecordAudit(r.Context(), "web.login", "failure", body.Username)
 		writeError(w, http.StatusUnauthorized, "unauthorized")
 		return
@@ -190,7 +190,7 @@ func (a *api) dashboard(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) dashboardSnapshot(r *http.Request, interval ...time.Duration) (map[string]any, error) {
-	list, err := a.deviceList(r)
+	list, err := a.deviceList(r, false)
 	if err != nil {
 		return nil, err
 	}
@@ -289,11 +289,17 @@ func (a *api) visitors(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	count.FillVisitorActivity(protocol, id, items)
-	writeJSON(w, http.StatusOK, map[string]any{"visitors": items, "next_cursor": next})
+	rules, err := a.db.ListAccessRules(ctx)
+	if err != nil {
+		writeStore(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"visitors": items, "next_cursor": next,
+		"banned_ips": bannedVisitors(items, rules, name), "global_bans": globalBanRows(rules)})
 }
 
 func (a *api) devices(w http.ResponseWriter, r *http.Request) {
-	list, err := a.deviceList(r)
+	list, err := a.deviceList(r, r.URL.Query().Get("local_rules") != "1")
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "invalid")
 		return
@@ -312,7 +318,7 @@ func (a *api) device(w http.ResponseWriter, r *http.Request, name string) {
 		writeError(w, http.StatusBadRequest, "invalid")
 		return
 	}
-	list, err := a.deviceList(r)
+	list, err := a.deviceList(r, true)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "invalid")
 		return
@@ -326,7 +332,7 @@ func (a *api) device(w http.ResponseWriter, r *http.Request, name string) {
 	writeError(w, http.StatusNotFound, "not_found")
 }
 
-func (a *api) deviceList(r *http.Request) ([]map[string]any, error) {
+func (a *api) deviceList(r *http.Request, includeGlobal bool) ([]map[string]any, error) {
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
 	r = r.WithContext(ctx)
@@ -341,6 +347,17 @@ func (a *api) deviceList(r *http.Request) ([]map[string]any, error) {
 	rules, err := a.db.ListAccessRules(r.Context())
 	if err != nil {
 		return nil, err
+	}
+	// A shared rule set can contain thousands of networks. Send it once
+	// with the selected device's visitors instead of once per device.
+	if !includeGlobal {
+		local := rules[:0]
+		for _, rule := range rules {
+			if rule.Scope != "global" {
+				local = append(local, rule)
+			}
+		}
+		rules = local
 	}
 	policies, err := a.db.ListPolicies(r.Context())
 	if err != nil {
@@ -459,6 +476,7 @@ func rulesFor(rules []sqlite.AccessRule, device string) []map[string]any {
 		out = append(out, map[string]any{
 			"scope": rule.Scope, "device": name, "listen": listen, "cidr": rule.CIDR, "action": rule.Action,
 			"expires_at": rule.ExpiresAt, "kernel_status": rule.KernelStatus,
+			"source": rule.Source, "reason": rule.Reason, "created_at": rule.CreatedAt,
 			"kernel_retry_count": rule.RetryCount, "policy_generation": rule.Generation,
 		})
 	}
@@ -1082,48 +1100,6 @@ func (a *api) policy(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, mutationBody(result, map[string]any{"ok": true}))
 }
 
-func (a *api) ban(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Scope      string `json:"scope"`
-		Device     string `json:"device"`
-		Listen     string `json:"listen"`
-		CIDR       string `json:"cidr"`
-		Action     string `json:"action"`
-		TTLSeconds *int   `json:"ttl_sec"`
-	}
-	if err := a.read(r, &body); err != nil {
-		writeError(w, http.StatusBadRequest, "bad_json")
-		return
-	}
-	key, err := policyKey(body.Scope, body.Device, body.Listen)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid")
-		return
-	}
-	var expires *time.Time
-	if body.TTLSeconds != nil {
-		if *body.TTLSeconds < 60 || *body.TTLSeconds > 24*60*60 {
-			writeError(w, http.StatusBadRequest, "invalid_ttl")
-			return
-		}
-		at := time.Now().UTC().Add(time.Duration(*body.TTLSeconds) * time.Second)
-		expires = &at
-	} else if body.Action == "ban" {
-		at := time.Now().UTC().Add(30 * time.Minute)
-		expires = &at
-	}
-	result, ok := a.mutateConfig(w, r, "policy", true, body, func(txCtx context.Context) error {
-		if err := a.db.AddAccessRule(txCtx, sqlite.AccessRule{Scope: body.Scope, Key: key, CIDR: body.CIDR, Action: body.Action, ExpiresAt: expires}); err != nil {
-			return err
-		}
-		return a.db.RecordAudit(txCtx, "access_rule_add", "success", body.Scope)
-	})
-	if !ok {
-		return
-	}
-	writeJSON(w, http.StatusOK, mutationBody(result, map[string]any{"ok": true}))
-}
-
 func (a *api) deleteBan(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Scope  string `json:"scope"`
@@ -1136,8 +1112,8 @@ func (a *api) deleteBan(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_json")
 		return
 	}
-	key, err := policyKey(body.Scope, body.Device, body.Listen)
-	if err != nil {
+	key, err := banKey(body.Scope, body.Device, body.Listen)
+	if err != nil || (body.Scope == "global" && body.Action != "ban") {
 		writeError(w, http.StatusBadRequest, "invalid")
 		return
 	}
@@ -1159,6 +1135,11 @@ func (a *api) settings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "invalid")
 		return
 	}
+	bans, err := a.db.BanSettings(r.Context())
+	if err != nil {
+		writeError(w, 500, "invalid")
+		return
+	}
 	pool, err := a.db.PortPool(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "invalid")
@@ -1170,8 +1151,8 @@ func (a *api) settings(w http.ResponseWriter, r *http.Request) {
 		unavailableForward = plan.UnavailableForward
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"locale": ui.Locale,
-		"theme":  ui.Theme,
+		"bans": bans, "locale": ui.Locale,
+		"theme": ui.Theme,
 		"pool": map[string]any{
 			"enabled": pool.Enabled, "forward_first": pool.ForwardFirst, "forward_last": pool.ForwardLast,
 			"unavailable_forward": unavailableForward,

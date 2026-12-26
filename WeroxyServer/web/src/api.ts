@@ -30,7 +30,7 @@ function absorbRevisions(body: unknown) {
 }
 
 function mutationDomain(path: string, method: string): string | null {
-  if (method === "PUT" && path === "/api/v1/settings") return "ui";
+  if (method === "PUT" && (path === "/api/v1/settings" || path === "/api/v1/settings/bans")) return "ui";
   if(method === "PUT" && path === "/api/v1/firewall/sync") return "policy";
   if (method === "POST" && (path === "/api/v1/policy" || path === "/api/v1/bans" || path === "/api/v1/bans/delete")) return "policy";
   if (method === "POST" && (path === "/api/v1/forwards" || path === "/api/v1/forwards/delete" || path === "/api/v1/forwards/enabled" || path === "/api/v1/forwards/shrink")) return "listener";
@@ -197,7 +197,7 @@ export type Device = {
   up_bytes: number;
   down_bytes: number;
   forwards: Forward[];
-  rules: { scope: string; device: string; listen: string; cidr: string; action: string; expires_at?: string | null; kernel_status?: string; kernel_retry_count?: number; policy_generation?: number }[];
+  rules: { scope: string; device: string; listen: string; cidr: string; action: string; reason: string; source: string; created_at: string; expires_at?: string | null; kernel_status?: string; kernel_retry_count?: number; policy_generation?: number }[];
   policies: ({
     scope: string;
     device: string;
@@ -285,6 +285,7 @@ export type Publication = {
 };
 
 export type Settings = {
+  bans: { default_sec: number | null; escalate: boolean; multiplier: number };
   locale: "zh" | "en";
   theme: "system" | "light" | "dark";
   pool: {

@@ -52,6 +52,7 @@ func Start(ctx context.Context, opt Options) (string, error) {
 		opt.Hub = &Hub{}
 	}
 	handler := &api{
+		proxies:       peers,
 		db:            opt.DB,
 		updates:       &updateCache{},
 		firewall:      opt.Firewall,
@@ -148,6 +149,7 @@ func Start(ctx context.Context, opt Options) (string, error) {
 }
 
 type api struct {
+	proxies       proxyPeers
 	updates       *updateCache
 	setupToken    string
 	requestSlots  chan struct{}
@@ -308,6 +310,12 @@ func (a *api) serve(w http.ResponseWriter, r *http.Request) {
 		a.setForwardEnabled(w, r)
 	case path == "/api/v1/policy" && r.Method == http.MethodPost:
 		a.policy(w, r)
+	case path == "/api/v1/bans" && r.Method == http.MethodGet:
+		a.globalBans(w, r)
+	case path == "/api/v1/bans/history" && r.Method == http.MethodGet:
+		a.banHistory(w, r)
+	case path == "/api/v1/settings/bans" && r.Method == http.MethodPut:
+		a.saveBanSettings(w, r)
 	case path == "/api/v1/bans" && r.Method == http.MethodPost:
 		a.ban(w, r)
 	case path == "/api/v1/bans/delete" && r.Method == http.MethodPost:

@@ -23,16 +23,16 @@
 
 ## 下载
 
-[v0.5.4 发布页](https://github.com/XLYing23333/Weroxy/releases/tag/v0.5.4) · [SHA256SUMS 校验清单](https://github.com/XLYing23333/Weroxy/releases/download/v0.5.4/SHA256SUMS)
+[v0.5.5 发布页](https://github.com/XLYing23333/Weroxy/releases/tag/v0.5.5) · [SHA256SUMS 校验清单](https://github.com/XLYing23333/Weroxy/releases/download/v0.5.5/SHA256SUMS)
 
-新部署建议选用同一版本。使用 v0.5.2 服务端时，可单独升级到 v0.5.4 客户端。运行时只有服务端需要 Docker。
+新部署建议选用同一版本。WeroxyServer v0.5.5 可配合 WeroxyClient v0.5.4 使用。使用封禁功能只需升级服务端。运行时只有服务端需要 Docker。
 
 | 组件 | Linux 平台 | 下载 |
 | --- | --- | --- |
-| WeroxyServer | amd64，含 Docker 镜像和管理菜单 | [服务端压缩包](https://github.com/XLYing23333/Weroxy/releases/download/v0.5.4/weroxy-server_0.5.4_linux_amd64.release.tar.gz) |
-| WeroxyClient | Debian / Ubuntu | [amd64 .deb](https://github.com/XLYing23333/Weroxy/releases/download/v0.5.4/weroxy-client_0.5.4_amd64.deb) · [arm64 .deb](https://github.com/XLYing23333/Weroxy/releases/download/v0.5.4/weroxy-client_0.5.4_arm64.deb) |
-| WeroxyClient | RPM 系 Linux | [x86_64 .rpm](https://github.com/XLYing23333/Weroxy/releases/download/v0.5.4/weroxy-client-0.5.4-1.x86_64.rpm) · [aarch64 .rpm](https://github.com/XLYing23333/Weroxy/releases/download/v0.5.4/weroxy-client-0.5.4-1.aarch64.rpm) |
-| WeroxyClient | Arch Linux | [x86_64 pacman 包](https://github.com/XLYing23333/Weroxy/releases/download/v0.5.4/weroxy-client-0.5.4-1-x86_64.pkg.tar.zst) |
+| WeroxyServer | amd64，含 Docker 镜像和管理菜单 | [服务端压缩包](https://github.com/XLYing23333/Weroxy/releases/download/v0.5.5/weroxy-server_0.5.5_linux_amd64.release.tar.gz) |
+| WeroxyClient | Debian / Ubuntu | [amd64 .deb](https://github.com/XLYing23333/Weroxy/releases/download/v0.5.5/weroxy-client_0.5.5_amd64.deb) · [arm64 .deb](https://github.com/XLYing23333/Weroxy/releases/download/v0.5.5/weroxy-client_0.5.5_arm64.deb) |
+| WeroxyClient | RPM 系 Linux | [x86_64 .rpm](https://github.com/XLYing23333/Weroxy/releases/download/v0.5.5/weroxy-client-0.5.5-1.x86_64.rpm) · [aarch64 .rpm](https://github.com/XLYing23333/Weroxy/releases/download/v0.5.5/weroxy-client-0.5.5-1.aarch64.rpm) |
+| WeroxyClient | Arch Linux | [x86_64 pacman 包](https://github.com/XLYing23333/Weroxy/releases/download/v0.5.5/weroxy-client-0.5.5-1-x86_64.pkg.tar.zst) |
 
 ## 快速开始
 
@@ -45,8 +45,8 @@
 ```sh
 (
   set -e
-  release=https://github.com/XLYing23333/Weroxy/releases/download/v0.5.4
-  package=weroxy-server_0.5.4_linux_amd64.release.tar.gz
+  release=https://github.com/XLYing23333/Weroxy/releases/download/v0.5.5
+  package=weroxy-server_0.5.5_linux_amd64.release.tar.gz
   download_dir=$(mktemp -d)
   trap 'rm -rf -- "$download_dir"' EXIT
   cd "$download_dir"
@@ -79,8 +79,8 @@
 ```sh
 (
   set -e
-  release=https://github.com/XLYing23333/Weroxy/releases/download/v0.5.4
-  package="weroxy-client_0.5.4_$(dpkg --print-architecture).deb"
+  release=https://github.com/XLYing23333/Weroxy/releases/download/v0.5.5
+  package="weroxy-client_0.5.5_$(dpkg --print-architecture).deb"
   download_dir=$(mktemp -d)
   trap 'rm -rf -- "$download_dir"' EXIT
   cd "$download_dir"
@@ -119,9 +119,18 @@ weroxy-client version
 sudo weroxy-client status --json
 ```
 
-要固定安装 v0.5.4，可重新运行上方的 Debian / Ubuntu 安装命令。直接通过 APT 升级会保留服务配置和开机自启设置，正在运行的服务会重启，已停止的服务保持停止。APT 路径不做连接检查或自动回滚。菜单打开后按 `q` 退出即可。只有需要把个人配置同步到服务时才选择 **start/restart**，该操作会覆盖服务使用的配置。
+要固定安装 v0.5.5，可重新运行上方的 Debian / Ubuntu 安装命令。直接通过 APT 升级会保留服务配置和开机自启设置，正在运行的服务会重启，已停止的服务保持停止。APT 路径不做连接检查或自动回滚。菜单打开后按 `q` 退出即可。只有需要把个人配置同步到服务时才选择 **start/restart**，该操作会覆盖服务使用的配置。
 
-**服务端**　先停服并备份整个 `deploy/data/` 和部署配置，再运行 `sudo /opt/weroxy/manage` 选择 **Update**。不要用首次安装命令覆盖已有目录。详见 [Docker 部署指南](WeroxyServer/deploy/docker/README.md)。
+**服务端**　升级会中断连接。已有管理脚本的部署先准备独立管理通道，用 `sudo /opt/weroxy/manage stop` 停服，安全备份整个 `deploy/data/`（含密钥）、部署配置和旧安装包。如果已有 `.update-previous/` 和 `deploy/rollback-data/`，将这些目录归档到安装目录之外。保留原容器和端口映射。
+
+在管理菜单选择 **Update**，或运行以下命令升级至最新稳定版。确认目标版本后再继续。完成后核对实际发布端口、设备状态，并测试一条转发。详见 [Docker 部署指南](WeroxyServer/deploy/docker/README.md)。
+
+```sh
+sudo /opt/weroxy/manage update
+sudo /opt/weroxy/manage status
+```
+
+数据库迁移 45 保留设备映射和原有封禁的到期时间。已过期的封禁不会恢复。回滚时需将旧版本与对应的离线数据快照一起恢复。
 
 ### 连接恢复
 
@@ -136,6 +145,14 @@ sudo weroxy-client status --json
 | **总览** | 查看在线设备、活跃会话和各设备的流量。 |
 | **配置** | 添加设备，编辑公网端口和内网目标，按来源网段限制访问。设备和转发都受全局封禁约束。 |
 | **设置** | 为新转发选择共享或独占数据端口，查看宿主机的端口发布情况。开启 Quick List 后，访客无需登录即可在 `/list` 查看设备名称和公网端口。 |
+
+### 来源封禁与登录防护
+
+**手动封禁默认永久有效。** 在 **设置 → 封禁** 可修改新规则的默认时长，也可添加全局 IP 或 CIDR 网段。在 **配置** 中，可选择设备下的一名或多名访客，也可在设备或转发策略中添加网段。时长可选 30 分钟、1 小时、24 小时、7 天、30 天、永久，或自定义 1 分钟到 365 天。可填写原因。每批最多 256 个地址，任一条失败则整批不生效。
+
+- 规则作用于新访客连接。网段包含当前管理请求的来源 IP 时，系统会要求再次确认。使用反向代理时，请[配置可信代理](WeroxyServer/deploy/docker/README.md)，由代理将 `X-Forwarded-For` 覆写为单个经核实的客户端 IP。
+- 有效规则显示剩余时间和本地到期时间。解封时到创建规则的层级操作。**设置 → 封禁 → 封禁历史** 保留最近 4096 条事件，包括封禁、解封和到期，支持按 IP、设备、端口或原因搜索。
+- **重复登录失败时延长限制** 默认关闭。只有同一管理账号和来源 IP 经验证的密码错误才计入阶梯。限制到期后 7 天内再次达到阈值，下一次限制时长按设定的 2–10 倍增加，最多增加两级，单次上限 30 天。成功登录会清除该组合的计数。计数仅保存在内存中。TCP 连接、短连接和经转发的 SSH 登录均不参与计数。
 
 ## 文档
 

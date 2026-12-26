@@ -2,6 +2,7 @@ package webui
 
 import (
 	"net"
+	"net/http"
 	"net/netip"
 	"sync"
 	"time"
@@ -19,6 +20,9 @@ type loginAttempt struct {
 	last         time.Time
 	blockedUntil time.Time
 	failures     int
+	verified     int
+	level        int
+	repeatUntil  time.Time
 }
 
 type loginGuard struct {
@@ -76,25 +80,60 @@ func (g *loginGuard) allow(username, remote string) bool {
 		return true
 	}
 	now := g.now()
-	if !now.Before(at.blockedUntil) && now.Sub(at.first) >= g.window {
+	if !now.Before(at.blockedUntil) && !now.Before(at.repeatUntil) && now.Sub(at.first) >= g.window {
 		delete(g.attempts, g.key(username, remote))
 		return true
 	}
 	return !now.Before(at.blockedUntil)
 }
 
-func (g *loginGuard) fail(username, remote string) {
+// Only a password mismatch against an existing administrator can advance a
+// tier. The limit belongs to this account and IP, never to forwarded traffic.
+func (a *api) loginFailure(r *http.Request, username string, mismatch bool) {
+	source := loginSource(r.RemoteAddr)
+	ip, err := netip.ParseAddr(source)
+	multiplier := 0
+	if mismatch && err == nil && !ip.IsUnspecified() && !a.proxies[ip] {
+		if settings, err := a.db.BanSettings(r.Context()); err == nil && settings.Escalate {
+			multiplier = settings.Multiplier
+		}
+	}
+	start, end := a.loginGuard.failure(username, r.RemoteAddr, multiplier)
+	if !end.IsZero() && multiplier > 0 {
+		_ = a.db.RecordLoginBlock(r.Context(), source, start, end)
+	}
+}
+
+func (g *loginGuard) failure(username, remote string, multiplier int) (start, end time.Time) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	key, now := g.key(username, remote), g.now()
 	at, ok := g.attempts[key]
-	if !ok || now.Sub(at.first) >= g.window {
-		at = loginAttempt{first: now}
+	if now.Before(at.blockedUntil) {
+		return
+	}
+	if !ok || !at.blockedUntil.IsZero() || now.Sub(at.first) >= g.window {
+		at.first, at.blockedUntil, at.failures, at.verified = now, time.Time{}, 0, 0
+	}
+	if multiplier == 0 || !now.Before(at.repeatUntil) {
+		at.level = 0
 	}
 	at.failures++
+	if multiplier > 0 {
+		at.verified++
+	}
 	at.last = now
 	if at.failures >= g.failures {
-		at.blockedUntil = now.Add(g.ban)
+		duration := g.ban
+		if at.verified >= g.failures {
+			for i := 0; i < at.level; i++ {
+				duration = min(30*24*time.Hour, duration*time.Duration(multiplier))
+			}
+			at.level = min(2, at.level+1)
+			at.repeatUntil = now.Add(duration + 7*24*time.Hour)
+		}
+		at.blockedUntil = now.Add(duration)
+		start, end = now, at.blockedUntil
 	}
 	if !ok && len(g.attempts) >= loginCacheMax {
 		oldest := key
@@ -107,6 +146,7 @@ func (g *loginGuard) fail(username, remote string) {
 		delete(g.attempts, oldest)
 	}
 	g.attempts[key] = at
+	return
 }
 
 func (g *loginGuard) success(username, remote string) {

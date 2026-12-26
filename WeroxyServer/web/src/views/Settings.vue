@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from "vue";
+import BanSettings from "../BanSettings.vue";
 import { useRouter } from "vue-router";
 import { useI18n } from "vue-i18n";
 import { ApiError, api, type Settings } from "../api";
@@ -200,6 +201,7 @@ onUnmounted(() => {passwordRequest?.abort();current.value="";next.value="";again
         <div v-if="listEnabled" class="quick-list-url"><code>{{ listURL }}</code><el-button @click="openList">{{ t("openList") }}</el-button></div>
       </section>
 
+      <BanSettings :settings="settings.bans" />
       <section class="form-block">
         <h3>{{ t("changePassword") }}</h3>
         <el-form label-position="top" @submit.prevent="changePassword">

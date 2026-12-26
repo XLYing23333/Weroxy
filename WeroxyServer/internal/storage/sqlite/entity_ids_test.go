@@ -162,7 +162,14 @@ func TestOldSnapshotUpgradePreservesLiveIDAndRevisionWatermarks(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := old.Exec(`ALTER TABLE legacy_forwards DROP COLUMN source_addresses; ALTER TABLE weroxy_forwards DROP COLUMN source_addresses; DELETE FROM metric_row_budgets WHERE table_name='visitor_totals';DROP TABLE visitor_checkpoints;DROP TABLE visitor_totals;DROP TABLE entity_id_sequences;DELETE FROM schema_migrations WHERE version>=41`); err != nil {
+	if _, err := old.Exec(`DROP TRIGGER ban_created;
+ DROP TABLE ban_history;
+ ALTER TABLE access_rules DROP COLUMN reason;
+ ALTER TABLE access_rules DROP COLUMN source;
+ ALTER TABLE ui_settings DROP COLUMN login_multiplier;
+ ALTER TABLE ui_settings DROP COLUMN login_escalation;
+ ALTER TABLE ui_settings DROP COLUMN manual_ban_sec;
+ ALTER TABLE legacy_forwards DROP COLUMN source_addresses; ALTER TABLE weroxy_forwards DROP COLUMN source_addresses; DELETE FROM metric_row_budgets WHERE table_name='visitor_totals';DROP TABLE visitor_checkpoints;DROP TABLE visitor_totals;DROP TABLE entity_id_sequences;DELETE FROM schema_migrations WHERE version>=41`); err != nil {
 		t.Fatal(err)
 	}
 	old.Close()
